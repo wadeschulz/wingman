@@ -44,7 +44,7 @@ The script skips files that are already there. Options:
 |---|---|
 | `--update` | Download a newer FlyBase release if there is one |
 | `--release fb_2026_03` | Download a specific FlyBase release instead of the current one |
-| `--orthology` | Also download the Alliance bulk orthology file, for offline ortholog lookup |
+| `--orthology` | Also download the Alliance bulk orthology file (15 MB), used by `wingman --orthologs file` |
 | `--force` | Download again even if the file is present |
 | `--dir DIR` | Write somewhere other than `data/` |
 
@@ -80,6 +80,7 @@ Common options:
 |---|---|
 | `--species human mouse …` | Limit the ortholog species (`human`, `mouse`, `rat`, `zebrafish`, `xtropicalis`, `worm`, `yeast`) |
 | `--stringency all` | Use the Alliance's wider orthology filter instead of `stringent` |
+| `--orthologs file` | Take the ortholog list from the Alliance bulk file instead of the API (stringent only; download it first with `python scripts/download_reference.py --orthology`) |
 | `--best-only` | Keep only best-scoring orthologs |
 | `--all-transcripts` | Every protein-coding transcript, not just the selected one |
 | `--no-reference` | Leave out the fly CDS |

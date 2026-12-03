@@ -1,10 +1,14 @@
 """Stage 2: orthologs from the recorded Alliance responses and from mock transports."""
 
+import gzip
+
 import httpx
 import pytest
 
+from orthology_file import write_orthology_file
 from wingman.http import Client, HttpError, RateLimiter
-from wingman.orthologs import fetch_orthologs
+from wingman.orthologs import fetch_orthologs, load_orthology_file, orthologs_from_file
+from wingman.reference import ReferenceError, ReferenceMissing, orthology_file
 from wingman.species import BY_TOKEN, ORTHOLOG_SPECIES
 
 CDK1 = "FBgn0004106"
@@ -219,3 +223,52 @@ def test_missing_optional_fields(tmp_path):
     assert (o.best, o.best_reverse, o.confidence, o.stringency_class) == (
         False, False, None, "none")
     assert (o.methods_matched, o.methods_total) == ((), 0)
+
+
+# ---------------------------------------------------------------- bulk orthology file
+
+
+def test_file_gives_the_same_orthologs_as_the_api(tmp_path, offline_client):
+    """Same genes, order, scores and method counts as the recorded stringent response."""
+    bulk = load_orthology_file(write_orthology_file(tmp_path))
+    assert (bulk.release, bulk.generated) == ("9.0.0", "2026-04-05 03:33")
+    from_file = orthologs_from_file(bulk, CDK1)
+    from_api = fetch_orthologs(offline_client, CDK1)
+    assert pairs(from_file) == pairs(from_api)
+    for ours, theirs in zip(from_file, from_api, strict=True):
+        assert (ours.gene_curie, ours.best, ours.best_reverse, ours.methods_matched,
+                ours.methods_total, ours.strict_filter) == (
+            theirs.gene_curie, theirs.best, theirs.best_reverse, theirs.methods_matched,
+            theirs.methods_total, theirs.strict_filter)
+        assert ours.confidence is None  # the file has no confidence column
+
+
+def test_file_selection_and_order(tmp_path):
+    bulk = load_orthology_file(write_orthology_file(tmp_path))
+    assert "xlaevis" not in {o.species.token for o in orthologs_from_file(bulk, CDK1)}
+    assert orthologs_from_file(bulk, f"FB:{CDK1}", species=[BY_TOKEN["yeast"]])[0].symbol == "CDC28"
+    assert [o.symbol for o in orthologs_from_file(bulk, "FBgn0099999")] == ["Ccc", "Aaa", "Bbb"]
+    assert [o.symbol for o in orthologs_from_file(bulk, "FBgn0099999", best_only=True)] == [
+        "Ccc", "Aaa"]
+    assert orthologs_from_file(bulk, "FBgn0011706") == []  # not in the file: no orthologs
+    # Only rows whose first gene is the fly gene are read; the reverse rows are not.
+    assert set(bulk.by_gene) == {f"FB:{CDK1}", "FB:FBgn0099999"}
+
+
+def test_file_format_is_checked(tmp_path):
+    with pytest.raises(ReferenceError, match="orthology filter"):
+        load_orthology_file(write_orthology_file(tmp_path, filter_name="All"))
+    with pytest.raises(ReferenceError, match="column line"):
+        load_orthology_file(write_orthology_file(tmp_path, columns=("Gene1ID", "Gene2ID")))
+    short = tmp_path / "ORTHOLOGY-ALLIANCE_COMBINED_1.tsv.gz"
+    good = gzip.decompress(write_orthology_file(tmp_path).read_bytes()).decode()
+    short.write_bytes(gzip.compress((good + "FB:FBgn1\tx\n").encode()))
+    with pytest.raises(ReferenceError, match="has 2 fields"):
+        load_orthology_file(short)
+
+
+def test_orthology_file_is_located_or_reported_missing(tmp_path):
+    with pytest.raises(ReferenceMissing, match="--orthology"):
+        orthology_file(tmp_path)
+    path = write_orthology_file(tmp_path)
+    assert orthology_file(tmp_path) == path

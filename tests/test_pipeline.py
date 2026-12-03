@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from conftest import FIXTURES, FLYBASE_RELEASE
+from orthology_file import write_orthology_file
 from wingman.http import CacheMiss
 from wingman.models import MANIFEST_COLUMNS, AmbiguousSymbol, PipelineOptions
 from wingman.pipeline import run_pipeline, unique_seq_ids
@@ -159,3 +160,32 @@ def test_two_genes_on_one_transcript_keep_seq_id_unique():
     assert kept is record
     assert (dropped.reason, dropped.mapping.symbol) == ("same_transcript_as:HGNC:1722", "ALIAS")
     assert unique_seq_ids([record, record]) == [record, record]  # same gene: left alone
+
+
+def test_orthologs_from_the_bulk_file(flybase_dir):
+    """Synthetic FlyBase tables and orthology file; everything after stage 2 from the cache."""
+    write_orthology_file(flybase_dir)
+    common = {"reference_dir": flybase_dir, "cache_dir": FIXTURES / "http", "offline": True}
+    from_file = run_pipeline("Cdk1", PipelineOptions(orthology_source="file", **common))
+    from_api = run_pipeline("Cdk1", PipelineOptions(**common))
+    assert column(from_file, "seq_id") == column(from_api, "seq_id")
+    assert [r.cds for r in from_file.records] == [r.cds for r in from_api.records]
+    assert column(from_file, "methods_matched") == column(from_api, "methods_matched")
+    assert set(column(from_file, "stringency_class")[1:]) == {"strict"}
+    assert set(column(from_file, "confidence")) == {""}
+    source = from_file.metadata.parameters["orthology_source"]
+    assert source.startswith("file ORTHOLOGY-ALLIANCE_COMBINED_99.tsv.gz (Alliance 9.0.0")
+    assert from_api.metadata.parameters["orthology_source"] == "api"
+    # No ortholog request was made: the log has no orthologs endpoint line.
+    assert not any("alliance.orthologs" in line for line in from_file.log)
+
+
+def test_bulk_file_limits(flybase_dir):
+    common = {"reference_dir": flybase_dir, "cache_dir": FIXTURES / "http", "offline": True}
+    with pytest.raises(ReferenceMissing, match="--orthology"):
+        run_pipeline("Cdk1", PipelineOptions(orthology_source="file", **common))
+    with pytest.raises(ValueError, match="stringent set only"):
+        run_pipeline("Cdk1", PipelineOptions(orthology_source="file", stringency="all",
+                                             **common))
+    with pytest.raises(ValueError, match="orthology_source"):
+        run_pipeline("Cdk1", PipelineOptions(orthology_source="guess", **common))

@@ -283,6 +283,7 @@ class RunMetadata:
 class PipelineOptions:
     species: tuple[Species, ...] = ORTHOLOG_SPECIES
     stringency: str = "stringent"  # or "all"
+    orthology_source: str = "api"  # or "file": the bulk orthology file in reference_dir
     best_only: bool = False
     all_transcripts: bool = False
     reference: bool = True  # fetch the D. mel CDS as the role=query row

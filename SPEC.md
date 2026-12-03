@@ -128,7 +128,11 @@ Why case-sensitive: `Dl` is a case-exact synonym of both *Delta* (FBgn0000463) a
 - Method count is `len(Matched)`; total methods is `len(Matched) + len(NotMatched)`. There are no numeric fields.
 - `--best-only` keeps records with `isBestScore = Yes`.
 - One-to-many: keep all, ordered by (best, best-reverse, method count) descending.
-- Offline and large batches (not implemented; offline runs rely on the HTTP cache): the bulk file via `https://fms.alliancegenome.org/api/datafile/by/ORTHOLOGY-ALLIANCE?latest=true` → `s3Path`. It is stringent-only and can lag the live release (9.0.0 file against a 9.2.0 site), so `--stringency all` is unavailable offline. The response is a one-element list; use its `s3Url` and check the download against `md5Sum` **[live]**. `scripts/download_reference.py --orthology` fetches it into the reference directory alongside the FlyBase tables.
+- Bulk file (`--orthologs file`, `orthology_source="file"`): the ortholog list is read from the Alliance bulk orthology file in the reference directory instead of the API. Fetch it with `scripts/download_reference.py --orthology`; the endpoint is `https://fms.alliancegenome.org/api/datafile/by/ORTHOLOGY-ALLIANCE?latest=true`, a one-element list whose `s3Url` is the file and whose `md5Sum` is the checksum of the decompressed content, not of the `.gz` **[live]**.
+  - Format **[live]**: a `#` header block (with `Orthology Filter: Stringent` and `Alliance Database Version`), a column line, then 13 tab-separated fields: gene 1 and gene 2 (ID, symbol, taxon, species name each), `Algorithms` (`|`-separated), `AlgorithmsMatch`, `OutOfAlgorithms`, `IsBestScore`, `IsBestRevScore`. Every pair appears in both directions; only rows whose first gene is a fly gene are read (95,506 rows, 9,376 fly genes, about 0.6 s to load).
+  - It is stringent-only, so `--stringency all` with `--orthologs file` is a usage error. It has no confidence value, and it can lag the site (a 9.0.0 file against a 9.2.0 site), so symbols and sets can differ slightly from the API. For `Cdk1`, `tin`, `mt:CoI`, and `rpr` the file and the API give the same genes, scores, and method counts **[live]**. The manifest header records the file name, its release, and its date.
+  - A gene absent from the file has no stringent orthologs; the file cannot distinguish that from an unknown gene, which is safe because stage 1 has already resolved the gene.
+  - What it does not do: make a run fully offline. Stages 3–5 still need the Alliance gene record and Ensembl for every ortholog, so an offline run works only for genes already in the HTTP cache. The file saves one API call per query and pins the ortholog list to a file release, which is what matters for large batches.
 - Provenance: `GET /api/releaseInfo` → `releaseVersion`, `releaseDate`.
 - OpenAPI document: `https://www.alliancegenome.org/openapi`. It lists parameters but not useful response schemas, so fixtures are still required.
 
@@ -211,7 +215,8 @@ A unique `seq_id` identifies every sequence everywhere (FASTA, manifest, alignme
 ### CLI
 
 ```
-wingman QUERY [--species TOKEN ...] [--stringency {stringent,all}] [--best-only]
+wingman QUERY [--species TOKEN ...] [--stringency {stringent,all}] [--orthologs {api,file}]
+             [--best-only]
              [--all-transcripts] [--no-reference]
              [--align {none,msa,pairwise}] [--pair SEQID_A SEQID_B] [--html]
              [--out DIR] [--reference-dir DIR] [--flybase-release fb_YYYY_MM]
@@ -535,6 +540,7 @@ README (a first version exists; bring it up to date with the working commands), 
 | Primary test gene | `Cdk1` (one stringent ortholog in every v1 species). `tin` stays as the one-to-many and missing-species case | Decided |
 | Reference files | Never committed, whole or trimmed. `scripts/download_reference.py` fetches them into `data/`; the pipeline does not download them itself | Decided |
 | Tests that need FlyBase tables | Split: resolver unit tests use synthetic tables written by the test; whole-pipeline tests read the real tables from `data/`, pinned to release `fb_2026_03`, and fail if they are missing (section 7) | Decided |
+| Ortholog source | The Alliance API by default; `--orthologs file` reads the bulk orthology file (stringent only) | Decided |
 | Missing reference files | Error only. Neither `run_pipeline` nor the CLI or app downloads them; the error names the script | Decided |
 | Settings file | Optional git-ignored `.env`, loaded with `python-dotenv` by entry points; shell variables win | Decided |
 | Rate-limit verification | Not tested; documented figures are used (section 8, Phase 0 step 1) | Decided |

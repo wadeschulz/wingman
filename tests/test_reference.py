@@ -42,7 +42,7 @@ def make_client(calls, *, annot=ANNOT, orth_md5=None):
             return httpx.Response(200, json=[{
                 "s3Path": "9.0.0/ORTHOLOGY-ALLIANCE/COMBINED/ORTHOLOGY-ALLIANCE_COMBINED_13.tsv.gz",
                 "s3Url": "https://download.example/ORTHOLOGY-ALLIANCE_COMBINED_13.tsv.gz",
-                "md5Sum": orth_md5 or hashlib.md5(ORTH).hexdigest(),
+                "md5Sum": orth_md5 or hashlib.md5(b"# orthology\n").hexdigest(),  # of the content
             }])
         if url.endswith("ORTHOLOGY-ALLIANCE_COMBINED_13.tsv.gz"):
             return httpx.Response(200, content=ORTH)

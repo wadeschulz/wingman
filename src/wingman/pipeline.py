@@ -31,20 +31,31 @@ from wingman.models import (
     RunMetadata,
     TranscriptSelection,
 )
-from wingman.orthologs import fetch_orthologs
-from wingman.reference import FLYBASE_TABLES, flybase_tables
+from wingman.orthologs import (
+    OrthologyFile,
+    fetch_orthologs,
+    load_orthology_file,
+    orthologs_from_file,
+)
+from wingman.reference import FLYBASE_TABLES, flybase_tables, orthology_file
 from wingman.resolve import FlyBaseTables, load_tables, resolve
 from wingman.transcripts import select_transcripts
 
 DEFAULT_REFERENCE_DIR = Path("data")
 # Reasons that mean there is nothing to fetch; any other reason is a failure.
 SKIP_REASONS = {"unmapped", "no_route", "non_coding", "no_translation", "no_refseq_rna"}
+ORTHOLOGY_SOURCES = ("api", "file")
 SAME_TRANSCRIPT = "same_transcript_as"  # a second gene that maps to an already-used transcript
 
 
 @lru_cache(maxsize=4)
 def _tables(directory: Path, release: str) -> FlyBaseTables:
     return load_tables(directory, release)
+
+
+@lru_cache(maxsize=2)
+def _orthology(path: Path) -> OrthologyFile:
+    return load_orthology_file(path)
 
 
 def flybase_release_in(directory: Path, release: str | None = None) -> str:
@@ -65,12 +76,18 @@ def run_pipeline(
     """Resolve ``query``, find its orthologs, and fetch their CDSs.
 
     Raises ``AmbiguousSymbol`` or ``UnresolvedSymbol`` for a query that does not
-    name one gene, and ``ReferenceMissing`` if the FlyBase tables are absent.
+    name one gene, and ``ReferenceMissing`` if the FlyBase tables (or, with
+    ``orthology_source="file"``, the bulk orthology file) are absent.
     A gene that cannot be mapped or fetched does not stop the run: it becomes a
     manifest row with status ``skipped`` or ``failed``. ``client`` lets a caller
     share one HTTP client (and its cache connection) across runs.
     """
     options = options or PipelineOptions()
+    if options.orthology_source not in ORTHOLOGY_SOURCES:
+        raise ValueError(f"orthology_source must be one of {ORTHOLOGY_SOURCES}")
+    if options.orthology_source == "file" and options.stringency != "stringent":
+        raise ValueError("the orthology file holds the stringent set only; "
+                         "stringency 'all' needs the API")
     progress = on_progress or (lambda _stage, _done, _total: None)
     own_client = client is None
     if client is None:
@@ -85,8 +102,15 @@ def run_pipeline(
         progress("resolve", 1, 1)
 
         progress("orthologs", 0, 1)
-        orthologs = fetch_orthologs(client, resolved.fbgn, stringency=options.stringency,
-                                    species=options.species, best_only=options.best_only)
+        bulk = None
+        if options.orthology_source == "file":
+            bulk = _orthology(orthology_file(directory))
+            orthologs = orthologs_from_file(bulk, resolved.fbgn, species=options.species,
+                                            best_only=options.best_only)
+        else:
+            orthologs = fetch_orthologs(
+                client, resolved.fbgn, stringency=options.stringency,
+                species=options.species, best_only=options.best_only)
         progress("orthologs", 1, 1)
 
         mappings = [reference_mapping(resolved)] if options.reference else []
@@ -121,7 +145,7 @@ def run_pipeline(
             ensembl_genomes_release=genomes,
             flybase_release=release,
             retrieved=date.today().isoformat(),
-            parameters=_parameters(query, options),
+            parameters=_parameters(query, options, bulk),
         )
         rows = _rows(query, resolved, [None] * n_reference + list(orthologs), selections,
                      outcomes, metadata)
@@ -158,11 +182,16 @@ def unique_seq_ids(outcomes: list[CdsRecord | CdsFailure]) -> list[CdsRecord | C
     return out
 
 
-def _parameters(query: str, options: PipelineOptions) -> dict[str, str]:
+def _parameters(query: str, options: PipelineOptions,
+                bulk: OrthologyFile | None) -> dict[str, str]:
+    source = options.orthology_source
+    if bulk is not None:
+        source = f"file {bulk.path.name} (Alliance {bulk.release}, generated {bulk.generated})"
     return {
         "query": query,
         "species": ",".join(s.token for s in options.species),
         "stringency": options.stringency,
+        "orthology_source": source,
         "best_only": _yn(options.best_only),
         "all_transcripts": _yn(options.all_transcripts),
         "reference": _yn(options.reference),

@@ -93,6 +93,7 @@ def test_missing_reference_tables_exit_1(tmp_path, capsys):
     [], ["Cdk1", "--batch", "x.txt"], ["--batch", "/no/such/file"],
     ["Cdk1", "--offline", "--refresh"], ["Cdk1", "--species", "dog"],
     ["Cdk1", "--stringency", "loose"],
+    ["Cdk1", "--orthologs", "file", "--stringency", "all"], ["Cdk1", "--orthologs", "web"],
 ])
 def test_usage_errors_exit_2(args, capsys):
     with pytest.raises(SystemExit) as error:

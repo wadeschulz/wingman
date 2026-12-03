@@ -39,6 +39,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"ortholog species (default: all of {', '.join(tokens)})")
     parser.add_argument("--stringency", choices=["stringent", "all"], default="stringent",
                         help="Alliance orthology filter (default: stringent)")
+    parser.add_argument("--orthologs", choices=["api", "file"], default="api",
+                        help="where the ortholog list comes from: the Alliance API (default) "
+                             "or the bulk orthology file in the reference directory "
+                             "(stringent only; fetch it with download_reference.py --orthology)")
     parser.add_argument("--best-only", action="store_true",
                         help="keep only orthologs with the best score")
     parser.add_argument("--all-transcripts", action="store_true",
@@ -117,6 +121,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("give exactly one of QUERY or --batch FILE")
     if args.offline and args.refresh:
         parser.error("--offline and --refresh cannot be combined")
+    if args.orthologs == "file" and args.stringency != "stringent":
+        parser.error("--orthologs file holds the stringent set only; "
+                     "--stringency all needs --orthologs api")
     if args.batch is not None and not args.batch.is_file():
         parser.error(f"batch file not found: {args.batch}")
     load_env()
@@ -124,6 +131,7 @@ def main(argv: list[str] | None = None) -> int:
     options = PipelineOptions(
         species=tuple(BY_TOKEN[token] for token in dict.fromkeys(args.species)),
         stringency=args.stringency,
+        orthology_source=args.orthologs,
         best_only=args.best_only,
         all_transcripts=args.all_transcripts,
         reference=not args.no_reference,
