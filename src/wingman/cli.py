@@ -21,7 +21,12 @@ from wingman.models import (
 from wingman.pipeline import run_pipeline
 from wingman.reference import ReferenceMissing
 from wingman.species import BY_TOKEN, ORTHOLOG_SPECIES
-from wingman.writers import write_alignment, write_batch_summary, write_outputs
+from wingman.writers import (
+    write_alignment,
+    write_alignment_html,
+    write_batch_summary,
+    write_outputs,
+)
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE = 0, 1, 2
 
@@ -56,6 +61,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pair", nargs=2, metavar=("SEQID_A", "SEQID_B"),
                         help="the two sequences for --align pairwise, by seq_id "
                              "(default: the fly sequence and the first ortholog)")
+    parser.add_argument("--html", action="store_true",
+                        help="with --align, also write the alignment as a standalone HTML page")
     parser.add_argument("--out", type=Path, default=Path("."), metavar="DIR",
                         help="output directory (default: current directory)")
     parser.add_argument("--reference-dir", type=Path, metavar="DIR",
@@ -93,8 +100,9 @@ def _summary(result: PipelineResult) -> str:
 
 
 def write_aligned(result: PipelineResult, mode: str, pair: tuple[str, str] | None,
-                  out: Path) -> None:
-    """Align ``result.records`` and write the aligned FASTA files.
+                  out: Path, html: bool = False) -> None:
+    """Align ``result.records`` and write the aligned FASTA files, and the HTML page
+    if ``html`` is set.
 
     Raises ``ValueError`` for a pair that is not among the alignable records.
     """
@@ -106,6 +114,10 @@ def write_aligned(result: PipelineResult, mode: str, pair: tuple[str, str] | Non
         return
     for path in write_alignment(alignment, result.fbgn, out).values():
         print(f"  {path}")
+    if html:
+        kind = "multiple" if alignment.mode == "msa" else "pairwise"
+        title = f"{result.resolved.symbol} ({result.fbgn}): {kind} codon alignment"
+        print(f"  {write_alignment_html(alignment, result.fbgn, out, title)}")
     print(f"  {alignment.mode}: {len(alignment.rows)} sequences, {alignment.n_columns} codon "
           f"columns; {alignment.aligner}")
     stats = alignment.pairwise
@@ -119,7 +131,7 @@ def write_aligned(result: PipelineResult, mode: str, pair: tuple[str, str] | Non
 
 def run_one(query: str, options: PipelineOptions, client: Client, out: Path,
             verbose: bool, mode: str = "none",
-            pair: tuple[str, str] | None = None) -> dict[str, str]:
+            pair: tuple[str, str] | None = None, html: bool = False) -> dict[str, str]:
     """Run one query and write its files. Returns a batch-summary entry; never raises
     for a problem with the query itself."""
     def progress(stage: str, done: int, total: int) -> None:
@@ -145,7 +157,7 @@ def run_one(query: str, options: PipelineOptions, client: Client, out: Path,
         print(f"  {path}")
     if mode != "none":
         try:
-            write_aligned(result, mode, pair, out)
+            write_aligned(result, mode, pair, out, html)
         except ValueError as e:
             print(f"error: {query}: {e}", file=sys.stderr)
             return entry | {"fbgn": result.fbgn, "symbol": result.resolved.symbol,
@@ -163,6 +175,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--offline and --refresh cannot be combined")
     if args.pair is not None and args.align != "pairwise":
         parser.error("--pair needs --align pairwise")
+    if args.html and args.align == "none":
+        parser.error("--html needs --align msa or --align pairwise")
     if args.orthologs == "file" and args.stringency != "stringent":
         parser.error("--orthologs file holds the stringent set only; "
                      "--stringency all needs --orthologs api")
@@ -187,7 +201,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with Client(args.cache_dir, offline=args.offline, refresh=args.refresh) as client:
             pair = tuple(args.pair) if args.pair else None
-            entries = [run_one(q, options, client, args.out, args.verbose, args.align, pair)
+            entries = [run_one(q, options, client, args.out, args.verbose, args.align, pair,
+                               args.html)
                        for q in queries]
     except ReferenceMissing as e:
         print(f"error: {e}", file=sys.stderr)

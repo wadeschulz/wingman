@@ -1,6 +1,6 @@
 # wingman spec: Drosophila gene symbol → ortholog CDSs, codon alignment, and viewer
 
-Revision 6 (2026-12-03). Phases 0, 1, and 2 are complete. Phase 0 findings are in `PHASE0.md`; what Phase 1 learned from the real tables and recorded responses is folded in below and marked **[data]**. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
+Revision 7 (2026-12-03). Phases 0, 1, 2, and 3 are complete. Phase 0 findings are in `PHASE0.md`; what Phase 1 learned from the real tables and recorded responses is folded in below and marked **[data]**. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
 
 ## 1. Overview
 
@@ -210,7 +210,7 @@ A unique `seq_id` identifies every sequence everywhere (FASTA, manifest, alignme
    - A `#`-prefixed header block gives the Alliance release, Ensembl release, Ensembl Genomes version, FlyBase data version, and tool version. Lines are `# key: value`; run parameters are `# param.{name}: value`. Read the file with `wingman.writers.read_manifest`, or with pandas using `skiprows` for the header block; `comment="#"` is unsafe because pandas cuts a row at a `#` inside a value.
 3. `{FBgn}_run.log`: parameters, release identifiers, requests made, cache hits, failures. The same lines are held in `PipelineResult` for the app.
 4. With `--align`: `{FBgn}_protein_aligned.fasta`, `{FBgn}_codon_aligned.fasta`, or for pairwise `{FBgn}_{seqidA}_vs_{seqidB}_{protein|codon}_aligned.fasta`.
-5. With `--html`: standalone HTML of the alignment (section 5).
+5. With `--align` and `--html`: `{FBgn}_alignment.html`, or for pairwise `{FBgn}_{seqidA}_vs_{seqidB}_alignment.html`: a standalone page with the whole alignment in the wrapped layout (section 5).
 
 ### CLI
 
@@ -226,7 +226,7 @@ wingman --batch FILE [same options]
 
 - Batch file: one query per line, `#` comments allowed. Each query gets its own output files. An unresolved or ambiguous query is recorded in `batch_summary.tsv` and the batch continues.
 - Exit codes: 0 success; 1 at least one query failed or was ambiguous; 2 usage error. A cache miss in offline mode and missing reference tables also exit 1.
-- `--align` and `--pair` work; `--html` is added in Phase 3. `--pair` needs `--align pairwise` (usage error otherwise); without it the pair is the fly sequence and the first ortholog. A `--pair` ID that is not among the alignable records fails that query (exit 1) after its FASTA, manifest, and log are written. With fewer than two alignable sequences no alignment file is written and the query still succeeds. `--out` defaults to the current directory, `--reference-dir` to `./data`, and `--flybase-release` to the newest release present.
+- `--html` needs `--align msa` or `--align pairwise` (usage error otherwise). `--pair` needs `--align pairwise` (usage error otherwise); without it the pair is the fly sequence and the first ortholog. A `--pair` ID that is not among the alignable records fails that query (exit 1) after its FASTA, manifest, and log are written. With fewer than two alignable sequences no alignment file is written and the query still succeeds. `--out` defaults to the current directory, `--reference-dir` to `./data`, and `--flybase-release` to the newest release present.
 - FASTA header fields that do not apply to the query row are written as `NA`.
 - Zero orthologs is a success: write the manifest with the query row only.
 
@@ -348,12 +348,12 @@ A read-only viewer. It does not replicate Geneious editing, annotation, or prime
 
 ### Codon detail viewer (required)
 
-`wingman.viewer.render(alignment, options) -> str` is a pure function returning HTML with inline CSS and no JavaScript. The app displays it with `st.html`, which keeps `<style>`, `title`, `data-*`, and `position: sticky` and strips scripts **[ran]**.
+`wingman.viewer.render(alignment, options) -> str` is a pure function returning an HTML fragment (a `<style>` element and one `div.wm-view`) with inline CSS and no JavaScript; `options` is a `RenderOptions`. `render_document(alignment, options, title)` wraps the same fragment in a standalone page. The app displays it with `st.html`, which keeps `<style>`, `title`, `data-*`, and `position: sticky` and strips scripts **[ran]**.
 
 Requirements on the renderer:
 - Escape all interpolated text with `html.escape`.
 - Prefix every CSS class (`st.html` styles are global to the page).
-- Set an explicit monospace font, and explicit foreground and background colours that work in light and dark themes.
+- Set an explicit monospace font, and explicit foreground and background colours that work in light and dark themes. The view is a fixed light panel (dark text on white) whatever the page theme, so the residue colours always sit on the background they were chosen for.
 - Fixed-width cells: each codon cell is `inline-block` with width `3ch` plus a gap, with the amino acid centred beneath it.
 
 Layout:
@@ -363,6 +363,8 @@ Layout:
 - Consensus row and per-column identity bar at the bottom.
 - QC-flagged rows get a badge with text (not colour alone) and a tooltip.
 - Tooltip per codon via `title`: species, gene ID, transcript ID, amino acid name, codon, alignment column, ungapped position.
+- Above the alignment: a summary line (mode, sequence and column counts, aligner and parameters), the pairwise statistics, warnings, and excluded records. Below it: the reference, what dots and highlights mean, and reading notes, including the isoform caveat of stage 4. Both can be switched off (`header`, `notes`).
+- Structure for tests and tools: each block is `div.wm-block[data-start][data-end]` (1-based columns); each sequence row is `div.wm-row.wm-seq[data-seq]`; each codon is `span.wm-c` holding `span.wm-n` (nucleotides) and `span.wm-a` (amino acid).
 
 Layouts:
 
@@ -372,14 +374,15 @@ Layouts:
 | Wrapped | Blocks of 30 codons stacked vertically; all blocks | On request; used for the HTML export and printing |
 | Windowed | Start codon and width inputs | Default above 50,000 codon cells |
 
-Rendering 16,670 codon cells took 0.54 s and 50,000 took 1.56 s locally **[ran]**, so the whole alignment is rendered in the common case.
+Rendering 50,000 codon cells takes well under a second and gives about 8.5 MB of HTML (about 170 bytes per cell, most of it the tooltip) **[ran]**, so the whole alignment is rendered in the common case. The layout can always be set explicitly; the 50,000-cell rule only picks the default. The window defaults to 150 codons and out-of-range starts are clamped.
 
 Controls (independent):
 - Rows shown: nucleotides + amino acids, amino acids only, nucleotides only.
 - Compare: all residues, or differences versus the reference (matches shown as dots; the reference row is shown in full; gaps stay dashes).
-- Difference level: amino acid or codon.
-- Colour scheme: Clustal-like, hydrophobicity, a colour-blind-safe scheme, none. Optional nucleotide colours.
-- Highlight columns at or above an identity threshold (reliable columns only).
+- Difference level: amino acid or codon. The level decides what counts as a match, and a matching cell is dotted on both lines: at amino-acid level a synonymous codon is a match and is hidden; at codon level only an identical codon is a match, so synonymous changes show their codon and amino acid. The tooltip always has the real codon.
+- Colour scheme: Clustal-like (the Clustal X colours by residue group, without its conservation rules), hydrophobicity (Kyte–Doolittle, blue to red), a colour-blind-safe scheme (Okabe–Ito by residue group), none. Text is black or white, whichever contrasts more; every pair is at least 4.5:1. An internal stop is white on black and `U`/`X` are grey in every scheme. Optional nucleotide colours (text colour per base).
+- Highlight columns at or above an identity threshold (reliable columns only): a tinted cell with an underline, which stays visible under coloured residues.
+- In amino-acids-only mode the cells are one character wide.
 
 Reference: the Drosophila row in MSA mode, or the first displayed row if it is absent or deselected. In pairwise mode the reference is sequence A.
 
@@ -476,7 +479,7 @@ LICENSE                             # GPL-3.0-or-later
 - **Live contract tests:** `pytest -m live`, run on demand and never blocking. Assert response shapes and invariants, not exact ortholog sets, which change between releases.
 - **Viewer:** structural assertions, plus a round-trip test that parses the rendered HTML back into per-row codon strings and compares them with the `CodonAlignment`, for all three layouts. Avoid whole-file snapshots.
 - **App:** Streamlit `AppTest` smoke tests against the offline cache. `AppTest` reads the `st.html` body but runs no browser, so sticky positioning, tooltips, and colours need a manual checklist.
-- **Independent check:** align the exported protein FASTA with EMBOSS needle (pairwise) and compare column registration in the homeodomain and one flanking region.
+- **Independent check:** align the exported protein FASTA with EMBOSS needle (pairwise) and compare column registration in the homeodomain and one flanking region. Done by hand on 2026-12-03 with EMBOSS 6.6.0 (`needle -gapopen 10 -gapextend 0.5 -datafile EBLOSUM62`) for fly `tin` vs human NKX2-5 and mouse vs human NKX2-5: both alignments are identical to wingman's in every column, with the same length, identity, similarity, gap count, and score (246.5 and 1469.0) **[ran]**. EMBOSS is not a dependency and the check is not in the test suite.
 - **Test queries:**
   - `Cdk1` → `FB:FBgn0004106` (primary). Stringent orthologs on 2026-12-03 are exactly one per v1 species, each best and best-reverse: human CDK1, mouse Cdk1, rat Cdk1, zebrafish cdk1, *X. tropicalis* cdk1, worm cdk-1, yeast CDC28 **[live]**. It is the default gene for end-to-end, alignment, viewer, and app tests: every species and both Ensembl divisions are covered, the expected manifest is eight rows, and the protein is short and well conserved. Human, rat, and mouse genes share the symbol, so it also exercises the D. mel filter in search.
   - `tin` → `FB:FBgn0004110` (secondary: one-to-many orthologs, species with no ortholog, the stringent/all difference, and the NKX2-5 pairs for the agreement and EMBOSS checks). Stringent orthologs on 2026-12-03: human NKX2-2; mouse Nkx2-3, Nkx2-5, Nkx2-6; rat Nkx2-3, Nkx2-5, Nkx2-6, Nkx2-8; zebrafish nkx2-5; *X. tropicalis* nkx2-2; worm ceh-27, ceh-28; none in yeast or *X. laevis*. Human NKX2-5 appears only with `--stringency all`.
@@ -513,6 +516,7 @@ Status: complete on 2026-12-03 (`tests/test_align.py`, `tests/test_cli.py`). The
 **Phase 3: codon viewer.**
 `colors.py`, `render.py` with all three layouts and all controls, and the CLI `--html` export.
 *Accept:* structural and round-trip tests pass; `wingman Cdk1 --align msa --html` opens in a browser and passes the manual checklist; registration matches EMBOSS needle in the two named regions.
+Status: complete on 2026-12-03 (`tests/test_viewer.py`), apart from three checklist items that need a person at a browser (`TODO.md`): hover tooltips, the name column staying put while scrolling, and the look on a dark Streamlit page. The round trip passes for all three layouts on `Cdk1`, `mt:CoI`, and `tin` (MSA) and `Cdk1` (pairwise). Layout, colours, differences mode, highlighting, and greyed columns were checked on headless-Firefox screenshots. The EMBOSS comparison is under section 7.
 
 **Phase 4: Streamlit app.**
 Sidebar, run with progress, session state, tabs, downloads, error states.

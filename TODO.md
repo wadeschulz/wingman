@@ -20,8 +20,14 @@ Open items outside the phase plan in `SPEC.md` section 8.
 ## Alignment gaps left by Phase 2
 
 - [ ] The low-identity warning uses identity over aligned columns, as the spec says. With free end gaps, two unrelated proteins can overlap on a few columns and stay above 30% (fly Cdk1 vs human MT-CO1: 3 aligned columns, 33%), so nothing warns. Consider a second warning on low coverage of either sequence.
-- [ ] The EMBOSS needle comparison (`SPEC.md` section 7, independent check) is part of Phase 3's acceptance and has not been run.
 - [ ] `AlignParams` (gap scores, guide tree) can be set from the library only; the CLI always uses the defaults.
+
+## Viewer checks left by Phase 3
+
+- [ ] Manual checklist items that need a person at a browser, on `wingman Cdk1 --align msa --html`: hovering a codon shows its tooltip; hovering a `QC` badge lists the flags; printing the page keeps blocks whole. In the app (Phase 4): the name column stays put while the scroll layout scrolls sideways, and the light panel reads well on a dark page.
+- [ ] HTML size: about 170 bytes per codon cell, so the 50,000-cell scroll limit is about 8.5 MB sent to the browser on every display change. If the app feels slow, shorten the per-cell tooltip or lower the limit.
+- [ ] The CLI `--html` page always uses the default display options (wrapped, Clustal-like colours, all residues); the other options are reachable from the library and, later, the app.
+- [ ] The EMBOSS needle comparison was run by hand (identical alignments); it is not automated because EMBOSS is not a dependency.
 
 ## Deferred
 
