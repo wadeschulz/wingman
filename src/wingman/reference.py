@@ -1,0 +1,207 @@
+"""Reference files: the FlyBase bulk tables and the Alliance orthology file.
+
+These are downloaded on demand into a reference directory (``data/`` in a
+repository checkout) and are never committed. See SPEC.md section 3, stages 1 and 2.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+
+from wingman import __version__
+
+FLYBASE_BASE = "https://s3ftp.flybase.org/releases/current/precomputed_files"
+ALLIANCE_FMS_URL = "https://fms.alliancegenome.org/api/datafile/by/ORTHOLOGY-ALLIANCE?latest=true"
+
+# name -> (directory under FLYBASE_BASE, filename pattern with the release as group 1)
+FLYBASE_TABLES: dict[str, tuple[str, re.Pattern[str]]] = {
+    "fbgn_annotation": ("genes", re.compile(r"fbgn_annotation_ID_(fb_\d{4}_\d{2})\.tsv\.gz")),
+    "fb_synonym": ("synonyms", re.compile(r"fb_synonym_(fb_\d{4}_\d{2})\.tsv\.gz")),
+}
+ORTHOLOGY_PATTERN = re.compile(r"ORTHOLOGY-ALLIANCE_COMBINED.*\.tsv\.gz")
+
+MIN_INTERVAL = 0.34  # seconds between requests: FlyBase documents 3 req/s
+GZIP_MAGIC = b"\x1f\x8b"
+
+Progress = Callable[[str], None]
+
+
+class ReferenceError(Exception):
+    """A reference file could not be listed, downloaded, or validated."""
+
+
+class ReferenceMissing(ReferenceError):
+    """A reference file is not in the reference directory."""
+
+
+@dataclass(frozen=True)
+class ReferenceFile:
+    name: str  # "fbgn_annotation", "fb_synonym", or "orthology"
+    path: Path
+    release: str | None  # FlyBase "fb_2026_03" or Alliance "9.0.0"
+    downloaded: bool  # False when an existing local copy was kept
+
+
+def find_local(directory: Path, pattern: re.Pattern[str]) -> Path | None:
+    """The newest file in ``directory`` whose whole name matches ``pattern``."""
+    if not directory.is_dir():
+        return None
+    matches = sorted(p for p in directory.iterdir() if pattern.fullmatch(p.name))
+    return matches[-1] if matches else None
+
+
+def flybase_tables(directory: Path) -> dict[str, Path]:
+    """Local paths of the FlyBase tables; raises ``ReferenceMissing`` if one is absent."""
+    found: dict[str, Path] = {}
+    for name, (_, pattern) in FLYBASE_TABLES.items():
+        path = find_local(directory, pattern)
+        if path is None:
+            raise ReferenceMissing(
+                f"FlyBase table '{name}' not found in {directory}. "
+                "Run: python scripts/download_reference.py"
+            )
+        found[name] = path
+    return found
+
+
+def _release(pattern: re.Pattern[str], filename: str) -> str | None:
+    m = pattern.fullmatch(filename)
+    return m.group(1) if m and m.groups() else None
+
+
+class _Fetcher:
+    """Sequential requests with a minimum interval and a generic User-Agent."""
+
+    def __init__(self, client: httpx.Client | None, min_interval: float) -> None:
+        self._own = client is None
+        self.client = client or httpx.Client(
+            headers={"User-Agent": f"wingman/{__version__}"},
+            timeout=httpx.Timeout(30.0, read=120.0),
+            follow_redirects=True,
+        )
+        self._min_interval = min_interval
+        self._last = 0.0
+
+    def close(self) -> None:
+        if self._own:
+            self.client.close()
+
+    def _wait(self) -> None:
+        delay = self._last + self._min_interval - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        self._last = time.monotonic()
+
+    def get(self, url: str) -> httpx.Response:
+        self._wait()
+        try:
+            r = self.client.get(url)
+            r.raise_for_status()
+        except httpx.HTTPError as e:
+            raise ReferenceError(f"request failed: {url}: {e}") from e
+        return r
+
+    def download(self, url: str, dest: Path, md5: str | None = None) -> None:
+        """Stream ``url`` to ``dest`` atomically, checking that it is gzip (and its md5)."""
+        self._wait()
+        part = dest.with_name(dest.name + ".part")
+        digest = hashlib.md5()
+        try:
+            with self.client.stream("GET", url) as r:
+                r.raise_for_status()
+                with part.open("wb") as fh:
+                    first = True
+                    for chunk in r.iter_bytes():
+                        # S3 error pages are HTML and can come back with a 200.
+                        if first and not chunk.startswith(GZIP_MAGIC):
+                            raise ReferenceError(f"not a gzip file: {url}")
+                        first = False
+                        digest.update(chunk)
+                        fh.write(chunk)
+                    if first:
+                        raise ReferenceError(f"empty response: {url}")
+            if md5 and digest.hexdigest() != md5:
+                raise ReferenceError(f"md5 mismatch for {url}")
+            part.replace(dest)
+        except httpx.HTTPError as e:
+            raise ReferenceError(f"download failed: {url}: {e}") from e
+        finally:
+            part.unlink(missing_ok=True)
+
+
+def _remote_flybase(fetcher: _Fetcher, subdir: str, pattern: re.Pattern[str]) -> tuple[str, str]:
+    """(filename, url) of the versioned table in the current release's directory listing."""
+    listing_url = f"{FLYBASE_BASE}/{subdir}/"
+    names = sorted({m.group(0) for m in pattern.finditer(fetcher.get(listing_url).text)})
+    if not names:
+        raise ReferenceError(f"no file matching {pattern.pattern} in {listing_url}")
+    return names[-1], listing_url + names[-1]
+
+
+def _remote_orthology(fetcher: _Fetcher) -> tuple[str, str, str | None, str | None]:
+    """(filename, url, md5, release) of the latest Alliance orthology file."""
+    try:
+        entry = fetcher.get(ALLIANCE_FMS_URL).json()[0]
+        url = entry["s3Url"]
+        s3_path = entry["s3Path"]
+    except (ValueError, LookupError, TypeError) as e:
+        raise ReferenceError(f"unexpected response from {ALLIANCE_FMS_URL}") from e
+    return s3_path.rsplit("/", 1)[-1], url, entry.get("md5Sum"), s3_path.split("/", 1)[0]
+
+
+def ensure_reference(
+    directory: Path,
+    *,
+    orthology: bool = False,
+    update: bool = False,
+    force: bool = False,
+    client: httpx.Client | None = None,
+    min_interval: float = MIN_INTERVAL,
+    on_progress: Progress | None = None,
+) -> list[ReferenceFile]:
+    """Download the reference files that are missing from ``directory``.
+
+    A file that is already present is kept and no request is made for it.
+    ``update`` checks the remote for a newer release and downloads it if there
+    is one. ``force`` downloads again regardless. ``orthology`` also fetches
+    the Alliance bulk orthology file, which is only needed for offline
+    ortholog lookup.
+    """
+    say = on_progress or (lambda _msg: None)
+    directory.mkdir(parents=True, exist_ok=True)
+    fetcher = _Fetcher(client, min_interval)
+    results: list[ReferenceFile] = []
+
+    def ensure(name: str, pattern: re.Pattern[str], remote: Callable[[], tuple]) -> None:
+        local = find_local(directory, pattern)
+        if local is not None and not (update or force):
+            say(f"{name}: present ({local.name})")
+            results.append(ReferenceFile(name, local, _release(pattern, local.name), False))
+            return
+        filename, url, *extra = remote()
+        md5 = extra[0] if extra else None
+        release = extra[1] if len(extra) > 1 else _release(pattern, filename)
+        dest = directory / filename
+        if dest.exists() and not force:
+            say(f"{name}: up to date ({filename})")
+            results.append(ReferenceFile(name, dest, release, False))
+            return
+        say(f"{name}: downloading {url}")
+        fetcher.download(url, dest, md5)
+        results.append(ReferenceFile(name, dest, release, True))
+
+    try:
+        for name, (subdir, pattern) in FLYBASE_TABLES.items():
+            ensure(name, pattern, lambda s=subdir, p=pattern: _remote_flybase(fetcher, s, p))
+        if orthology:
+            ensure("orthology", ORTHOLOGY_PATTERN, lambda: _remote_orthology(fetcher))
+    finally:
+        fetcher.close()
+    return results

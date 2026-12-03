@@ -1,4 +1,15 @@
-import random, math
+"""Generate the wingman logo SVGs into assets/. Output is deterministic.
+
+    python scripts/generate_logo.py [OUT_DIR]
+"""
+
+import argparse
+import math
+import random
+import sys
+from pathlib import Path
+
+DEFAULT_DIR = Path(__file__).resolve().parents[1] / "assets"
 
 NAME="wingman"
 INK="#1B1033"; WHITE="#FFFFFF"
@@ -60,7 +71,7 @@ def fly(seed=5):
 <feFlood flood-color="#000" flood-opacity=".35" result="sf"/><feComposite in="sf" in2="o" operator="in" result="sh"/>
 <feMerge><feMergeNode in="sh"/><feMergeNode in="w"/><feMergeNode in="SourceGraphic"/></feMerge>
 </filter></defs>''')
-    s.append(f'<g filter="url(#sticker)">')
+    s.append('<g filter="url(#sticker)">')
     s.append(wing()); s.append(f'<g transform="translate(512 0) scale(-1 1)">{wing()}</g>')
     s.append(legs()); s.append(f'<g transform="translate(512 0) scale(-1 1)">{legs()}</g>')
     # abdomen
@@ -126,7 +137,26 @@ def banner(w=1280,h=640):
     b+=wordmark(90,h*0.56,120)
     return svg(w,h,b)
 
-open("logo-icon.svg","w").write(icon())
-open("logo-icon-transparent.svg","w").write(icon(True))
-open("logo-lockup.svg","w").write(lockup())
-open("social-preview.svg","w").write(banner())
+# filename -> (builder, where it is used)
+LOGOS = {
+    "logo-icon.svg": (icon, "app page icon; square repo avatar"),
+    "logo-icon-transparent.svg": (lambda: icon(True), "app sidebar logo when collapsed"),
+    "logo-lockup.svg": (lockup, "app sidebar logo; README header"),
+    "social-preview.svg": (banner, "repo social preview (convert to PNG before uploading)"),
+}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("out", nargs="?", type=Path, default=DEFAULT_DIR,
+                        help="output directory (default: assets/ in the repository root)")
+    args = parser.parse_args(argv)
+    args.out.mkdir(parents=True, exist_ok=True)
+    for name, (build, use) in LOGOS.items():
+        (args.out / name).write_text(build(), encoding="utf-8")
+        print(f"{args.out / name}  ({use})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,10 +1,10 @@
 # wingman spec: Drosophila gene symbol → ortholog CDSs, codon alignment, and viewer
 
-Revision 2 (2026-12-03). Revision 1 was reviewed against live APIs and by running the libraries; this revision folds in the corrections. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** still needs a Phase 0 check.
+Revision 3 (2026-12-03). Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** still needs a Phase 0 check.
 
 ## 1. Overview
 
-Input: a *D. melanogaster* gene symbol (e.g. `tin`), annotation ID (`CG7895`), or FBgn.
+Input: a *D. melanogaster* gene symbol (e.g. `Cdk1`), annotation ID (`CG7895`), or FBgn.
 
 Outputs:
 1. CDS nucleotide sequences for the query gene and its orthologs in model organisms, plus a manifest describing each ortholog relationship (Part 1: library + CLI).
@@ -58,7 +58,7 @@ PipelineResult.records ─► [6 Align] ─► CodonAlignment ─► aligned FAS
 | `yeast` | 559292 | `SGD:` | `saccharomyces_cerevisiae` | Fungi | strip (`S000…`) | 3 |
 | `fly` (query) | 7227 | `FB:` | `drosophila_melanogaster` | Metazoa | n/a | 5 |
 
-- Prefix rules, divisions, and taxa 559292, 8355, 8364 are **[live]**. The other taxon IDs are standard values; confirm them against Alliance responses in Phase 0.
+- Prefix rules, divisions, and taxon IDs are **[live]**: the `Cdk1` ortholog response carries all seven v1 taxa.
 - Key everything on the taxon CURIE, not the species name. Alliance reports yeast as `Saccharomyces cerevisiae S288C`.
 - Alliance IDs are CURIEs with exact-case prefixes. The gene endpoint rejects a bare `FBgn…` with HTTP 400 **[live]**.
 - Metazoa and Fungi species are served by the same `rest.ensembl.org` host and can be mixed in one batch POST **[live]**. Their IDs are unversioned native IDs (`WBGene00000449`, `YCR097W`, `FBgn…`), and `canonical_transcript` comes back with a trailing dot that must be stripped.
@@ -88,8 +88,10 @@ Rule: diff requested against returned IDs after every batch call, validate the g
 ### Stage 1. Resolve query → FBgn
 
 Primary source: FlyBase bulk tables (deterministic, offline after first download).
-- `https://s3ftp.flybase.org/releases/current/precomputed_files/genes/fbgn_annotation_ID.tsv.gz` **[live]**. Columns: `gene_symbol, organism_abbreviation, primary_FBgn#, secondary_FBgn#(s), annotation_ID, secondary_annotation_ID(s)`. It covers annotated genes only.
-- Synonyms: `…/precomputed_files/synonyms/fb_synonym_fb_YYYY_MM.tsv.gz`. Only the versioned filename exists, so discover it from the directory listing **[live]**.
+- `https://s3ftp.flybase.org/releases/current/precomputed_files/genes/fbgn_annotation_ID_fb_YYYY_MM.tsv.gz` **[live]** (an unversioned `fbgn_annotation_ID.tsv.gz` also exists; the versioned name is used so the release is on the file). Columns: `gene_symbol, organism_abbreviation, primary_FBgn#, secondary_FBgn#(s), annotation_ID, secondary_annotation_ID(s)`. It covers annotated genes only.
+- Synonyms: `…/precomputed_files/synonyms/fb_synonym_fb_YYYY_MM.tsv.gz`. Only the versioned filename exists. Both filenames are discovered from the directory listings **[live]**. Columns: `primary_FBid, organism_abbreviation, current_symbol, current_fullname, fullname_synonym(s), symbol_synonym(s)`; it covers every FlyBase object type, so filter to `FBgn` and `Dmel`.
+- Both files start with `##` comment lines, and the column header is itself a `##` line.
+- The tables are read from a reference directory, which is a `run_pipeline` option (`data/` in a repository checkout). They are never committed and are not stored in the SQLite cache. `wingman.reference.ensure_reference()` downloads whatever is missing and makes no request for a file that is already present; `scripts/download_reference.py` is its command-line wrapper (`--update` fetches a newer release, `--orthology` adds the Alliance file from stage 2, `--force` downloads again). The pipeline itself never downloads them: a missing table raises `ReferenceMissing` naming the script. With more than one release present, the newest is used, and its release tag (`fb_2026_03`) is the FlyBase data version recorded in the manifest.
 
 Fallback source: Alliance search **[live]**.
 - `GET https://www.alliancegenome.org/api/search?category=gene_search_result&q={q}&limit=50`. The value `category=gene` returns zero results.
@@ -119,7 +121,7 @@ Why case-sensitive: `Dl` is a synonym of *Delta* (FBgn0000463) but matches the s
 - Method count is `len(Matched)`; total methods is `len(Matched) + len(NotMatched)`. There are no numeric fields.
 - `--best-only` keeps records with `isBestScore = Yes`.
 - One-to-many: keep all, ordered by (best, best-reverse, method count) descending.
-- Offline and large batches: the bulk file via `https://fms.alliancegenome.org/api/datafile/by/ORTHOLOGY-ALLIANCE?latest=true` → `s3Path`. It is stringent-only and can lag the live release (9.0.0 file against a 9.2.0 site), so `--stringency all` is unavailable offline. In a repository checkout, downloaded reference files such as this one and the FlyBase bulk tables are kept in `data/`.
+- Offline and large batches: the bulk file via `https://fms.alliancegenome.org/api/datafile/by/ORTHOLOGY-ALLIANCE?latest=true` → `s3Path`. It is stringent-only and can lag the live release (9.0.0 file against a 9.2.0 site), so `--stringency all` is unavailable offline. The response is a one-element list; use its `s3Url` and check the download against `md5Sum` **[live]**. `scripts/download_reference.py --orthology` fetches it into the reference directory alongside the FlyBase tables.
 - Provenance: `GET /api/releaseInfo` → `releaseVersion`, `releaseDate`.
 - OpenAPI document: `https://www.alliancegenome.org/openapi`. It lists parameters but not useful response schemas, so fixtures are still required.
 
@@ -128,6 +130,8 @@ Why case-sensitive: `Dl` is a synonym of *Delta* (FBgn0000463) but matches the s
 1. **Alliance cross-references (primary).** `GET /api/gene/{curie}` → `gene.crossReferences[].referencedCurie` with prefix `ENSEMBL:`. Present for human, mouse, rat, zebrafish, worm, *X. tropicalis*; absent for yeast **[live]**. The same record carries `NCBI_Gene:<id>` for every species.
 2. **Ensembl xref (secondary).** `GET /xrefs/symbol/{ensembl_species}/{id}` using the prefix rule in the species table. Do not use `/xrefs/name`, which returns xref records, not gene IDs.
 3. **NCBI (fallback).** Use the `NCBI_Gene` ID from step 1. This is the route *X. laevis* would use after v1; v1 drops ortholog records with taxon 8355.
+
+The routes are tried in this order by default. The mapping function takes the ordered route list as a parameter, so a test can force `ncbi` alone. No v1 species reaches the NCBI route in the normal case (yeast resolves at step 2), so without this the fallback would go untested.
 
 One-to-many handling:
 - Rat cross-references include strain assemblies (one reference gene plus three others for `RGD:620520`) **[live]**. Look each ID up and keep only those whose `species` equals the Ensembl name in the species table.
@@ -371,6 +375,7 @@ MSAViewer facts **[ran]**:
 
 ### App structure
 
+- **Branding:** `st.set_page_config(page_icon=…)` with `assets/logo-icon.svg`, and `st.logo` with `assets/logo-lockup.svg` and `icon_image=assets/logo-icon-transparent.svg`. Streamlit 1.68 accepts the SVG paths **[ran]**.
 - **Sidebar:** query input; species multiselect; stringency selector (`stringent` by default, or `all`, passed through to the Alliance filter); best-only; all-transcripts; Run button. Controls are disabled during a run.
 - **Run:** call `run_pipeline` with a callback feeding `st.status`. Partial failures show as warnings.
 - **State:** the current `PipelineResult` lives in `st.session_state`. Cross-session reuse comes from the on-disk HTTP cache. Do not put `st.cache_data` on `run_pipeline` (the callback is unhashable and is skipped on a cache hit **[ran]**). Use `st.cache_data` for `align()` and statistics only.
@@ -395,11 +400,11 @@ MSAViewer facts **[ran]**:
 
 ```
 src/
-  generate_logo.py                  # writes the logo SVGs (icon, transparent icon, lockup, social preview) to the current directory
   wingman/
     models.py                         # typed models for every stage
     http.py                           # client, per-host limiter, SQLite cache, offline mode
     species.py                        # the species table
+    reference.py                      # reference files: locate in the reference directory, download if missing
     resolve.py  orthologs.py  idmap.py  transcripts.py  cds.py  qc.py
     pipeline.py                       # run_pipeline(...)
     writers.py                        # FASTA, manifest, log
@@ -417,26 +422,35 @@ src/
 app/
   streamlit_app.py                  # thin front end
   static/msa/                       # vendored MSAViewer, only if the spike passes
+scripts/
+  generate_logo.py                  # writes the logo SVGs to assets/ (or a directory given as an argument); deterministic
+  download_reference.py             # downloads the FlyBase tables (and optionally the Alliance orthology file) into data/
+  record_fixtures.py                # Phase 0: records tests/fixtures/http through wingman.http
 .streamlit/config.toml
-data/                               # generated inputs, outputs, and reference files (e.g. the offline orthology file); contents git-ignored
+assets/                             # tracked logo SVGs: logo-icon, logo-icon-transparent, logo-lockup, social-preview
+data/                               # generated inputs, outputs, and downloaded reference files; contents git-ignored
 tests/
   fixtures/alliance/  fixtures/ensembl/   # raw API responses saved during the spec review
   fixtures/http/                    # the offline cache, recorded from live calls
   fixtures/alignments/
+README.md                           # overview, setup, and status; completed in Phase 8
 pyproject.toml                      # dependencies, extras, pytest and ruff settings
 environment.yml                     # conda env; installs the package with `pip install -e .[dev]`
+requirements.lock                   # exact pins for a reproducible install (written in Phase 0)
 LICENSE                             # GPL-3.0-or-later
 ```
 
 ## 7. Testing
 
-- **Fixtures:** raw Alliance and Ensembl responses from the spec review are in `tests/fixtures/alliance/` and `tests/fixtures/ensembl/` (see `tests/fixtures/README.md`) for parser tests. For everything else, the on-disk cache is the fixture format. Record with `WINGMAN_CACHE_DIR=tests/fixtures/http wingman tin --refresh`, then run tests with `--offline`. No test touches the network by default.
+- **Fixtures:** raw Alliance and Ensembl responses from the spec review are in `tests/fixtures/alliance/` and `tests/fixtures/ensembl/` (see `tests/fixtures/README.md`) for parser tests. For everything else, the on-disk cache is the fixture format. In Phase 0 it is recorded by `scripts/record_fixtures.py`, which makes the requests for every test query through `wingman.http`. From Phase 1 on, re-record with `WINGMAN_CACHE_DIR=tests/fixtures/http wingman Cdk1 --refresh` (and likewise for the other test queries); do this whenever the pipeline's requests differ from the ones the script made. Tests run with `--offline`. No test touches the network by default.
+- **FlyBase tables:** not committed, in full or trimmed. Resolver unit tests write small synthetic tables in the real format to a temporary directory (rows defined in the test code, including the `Dl`/`dl` and `h`/`H` collision sets). Tests that run the whole pipeline read the real tables from `data/` and fail with the `ReferenceMissing` message if `scripts/download_reference.py` has not been run; they never download. The download code is tested with a mock transport.
 - **Live contract tests:** `pytest -m live`, run on demand and never blocking. Assert response shapes and invariants, not exact ortholog sets, which change between releases.
 - **Viewer:** structural assertions, plus a round-trip test that parses the rendered HTML back into per-row codon strings and compares them with the `CodonAlignment`, for all three layouts. Avoid whole-file snapshots.
 - **App:** Streamlit `AppTest` smoke tests against the offline cache. `AppTest` reads the `st.html` body but runs no browser, so sticky positioning, tooltips, and colours need a manual checklist.
 - **Independent check:** align the exported protein FASTA with EMBOSS needle (pairwise) and compare column registration in the homeodomain and one flanking region.
 - **Test queries:**
-  - `tin` → `FB:FBgn0004110`. Stringent orthologs on 2026-12-03: human NKX2-2; mouse Nkx2-3, Nkx2-5, Nkx2-6; rat Nkx2-3, Nkx2-5, Nkx2-6, Nkx2-8; zebrafish nkx2-5; *X. tropicalis* nkx2-2; worm ceh-27, ceh-28; none in yeast or *X. laevis*. Human NKX2-5 appears only with `--stringency all`.
+  - `Cdk1` → `FB:FBgn0004106` (primary). Stringent orthologs on 2026-12-03 are exactly one per v1 species, each best and best-reverse: human CDK1, mouse Cdk1, rat Cdk1, zebrafish cdk1, *X. tropicalis* cdk1, worm cdk-1, yeast CDC28 **[live]**. It is the default gene for end-to-end, alignment, viewer, and app tests: every species and both Ensembl divisions are covered, the expected manifest is eight rows, and the protein is short and well conserved. Human, rat, and mouse genes share the symbol, so it also exercises the D. mel filter in search.
+  - `tin` → `FB:FBgn0004110` (secondary: one-to-many orthologs, species with no ortholog, the stringent/all difference, and the NKX2-5 pairs for the agreement and EMBOSS checks). Stringent orthologs on 2026-12-03: human NKX2-2; mouse Nkx2-3, Nkx2-5, Nkx2-6; rat Nkx2-3, Nkx2-5, Nkx2-6, Nkx2-8; zebrafish nkx2-5; *X. tropicalis* nkx2-2; worm ceh-27, ceh-28; none in yeast or *X. laevis*. Human NKX2-5 appears only with `--stringency all`.
   - `mt:CoI` (FBgn0013674): exercises mitochondrial genetic codes and filename sanitising.
   - `Dl` and `h`: must raise `AmbiguousSymbol`.
   - A selenoprotein ortholog (for example human GPX1) as a unit fixture for `U` handling.
@@ -447,28 +461,30 @@ LICENSE                             # GPL-3.0-or-later
 Phases 0–4 and 8 are the required path, in order; each ends with a passing acceptance check before the next starts. Phases 5–7 are optional branches after Phase 4.
 
 **Phase 0: verify and record.**
-1. Confirm the items marked **[unverified]**: Ensembl 15 req/s and `Retry-After`; NCBI limits with a key; the worm mitochondrial seq region name; the taxon IDs in the species table.
-2. Confirm the NCBI fallback end to end for one gene with no Ensembl cross-reference (a yeast gene).
-3. Choose the no-ortholog test gene.
-4. Record fixtures for all test queries.
-5. Settle any decisions in section 9 still marked as needing an answer.
-*Accept:* `PHASE0.md` findings table; fixtures committed; `pyproject.toml` (already present) has pinned versions; the locked environment installs cleanly. The `wingman` console entry point is enabled in Phase 1 with `cli.py`.
+1. Confirm the items marked **[unverified]**: Ensembl 15 req/s and `Retry-After`; NCBI limits with a key; the worm mitochondrial seq region name.
+2. Build `http.py`: the client, per-host limiter, SQLite cache, and offline mode from section 3, with unit tests. The live checks and the fixture recording both go through it.
+3. Confirm the NCBI fallback end to end (elink, then efetch) for one gene, calling the route directly with the `NCBI_Gene` ID of a yeast gene. Yeast normally resolves through the Ensembl xref step, so the route has to be forced.
+4. Choose the no-ortholog test gene.
+5. Record fixtures for all test queries with `scripts/record_fixtures.py`. The FlyBase tables come from `scripts/download_reference.py` (done).
+6. Write `requirements.lock` (section 10).
+7. Settle any decisions in section 9 still marked as needing an answer.
+*Accept:* `PHASE0.md` findings table; `http.py` tests pass offline; fixtures committed; `requirements.lock` committed and a fresh environment built from it installs cleanly. The `wingman` console entry point is enabled in Phase 1 with `cli.py`.
 
 **Phase 1: fetch pipeline.**
-Stages 1–5 behind `run_pipeline`, with models, HTTP layer, cache, writers, CLI, and batch mode.
-*Accept:* offline, `wingman tin` writes a manifest and FASTA whose rows match the recorded stringent set for human, mouse, rat, zebrafish, *X. tropicalis*, and worm, plus the query row, all passing QC; `wingman mt:CoI` produces no false `internal_stop` flags; `wingman Dl` exits 1 listing candidates; a three-line batch file completes with one ambiguous entry.
+Stages 1–5 behind `run_pipeline`, with models, writers, CLI, and batch mode, on the HTTP layer from Phase 0. Re-record `tests/fixtures/http/` with the CLI if the pipeline's requests differ from the Phase 0 recording.
+*Accept:* offline, `wingman Cdk1` writes a manifest and FASTA with one row for each of the seven v1 species plus the query row, all passing QC; `wingman tin` rows match the recorded stringent set (twelve orthologs, none in yeast); `wingman mt:CoI` produces no false `internal_stop` flags; `wingman Dl` exits 1 listing candidates; a three-line batch file completes with one ambiguous entry.
 
 **Phase 2: alignment.**
 `translate.py`, then `pairwise.py`, `msa.py`, `stats.py`, and the CLI `--align` and `--pair` flags.
-*Accept:* invariants I1–I4 pass in both modes on all fixtures, including the mitochondrial, selenoprotein, leftover-base, and internal-stop cases; the agreement test passes; `wingman tin --align msa` writes the aligned FASTA files.
+*Accept:* invariants I1–I4 pass in both modes on all fixtures, including the mitochondrial, selenoprotein, leftover-base, and internal-stop cases; the agreement test passes; `wingman Cdk1 --align msa` writes the aligned FASTA files.
 
 **Phase 3: codon viewer.**
 `colors.py`, `render.py` with all three layouts and all controls, and the CLI `--html` export.
-*Accept:* structural and round-trip tests pass; `wingman tin --align msa --html` opens in a browser and passes the manual checklist; registration matches EMBOSS needle in the two named regions.
+*Accept:* structural and round-trip tests pass; `wingman Cdk1 --align msa --html` opens in a browser and passes the manual checklist; registration matches EMBOSS needle in the two named regions.
 
 **Phase 4: Streamlit app.**
 Sidebar, run with progress, session state, tabs, downloads, error states.
-*Accept:* `AppTest` smoke tests pass offline for `tin`, an ambiguous query, and a zero-ortholog query; a full run from query to rendered alignment works in the browser.
+*Accept:* `AppTest` smoke tests pass offline for `Cdk1`, an ambiguous query, and a zero-ortholog query; a full run from query to rendered alignment works in the browser.
 
 **Phase 5 (optional): MSAViewer spike, half a day.**
 Vendor `@jlab-contrib/msa@1.1.2` with its licence and a recorded sha256, embed it with `st.iframe`, and check: renders offline; names correct; logo and conservation bars; custom colour scheme; responsive at 10 × 1500 columns; domain features from the FlyBase `/domain/{FBpp}` endpoint mapped to alignment columns.
@@ -480,11 +496,11 @@ Vendor `@jlab-contrib/msa@1.1.2` with its licence and a recorded sha256, embed i
 *Accept:* selecting any row shows its CDS and translation without errors.
 
 **Phase 7 (stretch): tree.**
-*Accept:* the tree renders for `tin` in MSA mode; the tab is disabled in pairwise mode and below three rows; tree ordering keeps the reference first.
+*Accept:* the tree renders for `Cdk1` in MSA mode; the tab is disabled in pairwise mode and below three rows; tree ordering keeps the reference first.
 
 **Phase 8: polish.**
-README, licence notices, large-alignment handling, error-state review.
-*Accept:* a clean environment built from the lock file passes `pytest`; the README steps reproduce the `tin` run.
+README (a first version exists; bring it up to date with the working commands), licence notices, large-alignment handling, error-state review.
+*Accept:* a clean environment built from the lock file passes `pytest`; the README steps reproduce the `Cdk1` run.
 
 ## 9. Decisions
 
@@ -495,7 +511,10 @@ README, licence notices, large-alignment handling, error-state review.
 | Deployment target | Local, single user (`streamlit run` on the user's own machine). No authentication. The cache and limiter stay thread- and process-safe so a server deployment remains possible later | Decided |
 | *X. laevis* | Deferred until after v1. When added: NCBI route only, `.L` and `.S` homeologs as separate rows | Decided |
 | NCBI contact details | Opt-in: nothing identifying is sent by default (3 req/s); `NCBI_EMAIL` and `NCBI_API_KEY` are sent only if set in the environment | Decided |
-| Project, package, and CLI name | `wingman`. Logo assets are generated by `src/generate_logo.py` | Decided |
+| Project, package, and CLI name | `wingman`. Logo SVGs are tracked in `assets/` and regenerated by `scripts/generate_logo.py` | Decided |
+| Primary test gene | `Cdk1` (one stringent ortholog in every v1 species). `tin` stays as the one-to-many and missing-species case | Decided |
+| Reference files | Never committed, whole or trimmed. `scripts/download_reference.py` fetches them into `data/`; the pipeline does not download them itself | Decided |
+| Tests that need FlyBase tables | Split: resolver unit tests use synthetic tables written by the test; whole-pipeline tests read the real tables from `data/` and fail if they are missing (section 7) | Decided |
 | Symbol resolution | FlyBase bulk tables first, Alliance search as fallback; case-sensitive | Decided |
 | One-to-many orthologs | Keep all, ordered by best / best-reverse / method count | Decided |
 | Transcript per gene | Canonical protein-coding, with the stage 4 fallback | Decided |
@@ -508,7 +527,9 @@ README, licence notices, large-alignment handling, error-state review.
 
 ## 10. Dependencies
 
-Required: `httpx`, `platformdirs`, `biopython>=1.88`, `pandas`, `pyfamsa>=0.7.0`, `streamlit>=1.68`. Development: `pytest`, `ruff`. Optional: `st-seqviz>=0.1.7` (Phase 6), `matplotlib` (Phase 7). The version floors are the versions the review ran against; lock exact versions in Phase 0. `pyproject.toml` is the single list of dependencies; `environment.yml` installs from it.
+Required: `httpx`, `platformdirs`, `biopython>=1.88`, `pandas`, `pyfamsa>=0.7.0`, `streamlit>=1.68`. Development: `pytest`, `ruff`. Optional: `st-seqviz>=0.1.7` (Phase 6), `matplotlib` (Phase 7). The version floors are the versions the review ran against. `pyproject.toml` is the single list of dependencies and keeps the floors; `environment.yml` installs from it.
+
+Lock file: `requirements.lock` holds exact pins for every installed package (`pip freeze --exclude-editable` from the working environment), written in Phase 0 and regenerated whenever a dependency changes. A reproducible install is `pip install -r requirements.lock` followed by `pip install --no-deps -e .`. This is what "the lock file" means in Phases 0 and 8.
 
 ## 11. Out of scope for v1
 

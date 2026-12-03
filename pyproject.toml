@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "wingman"
 version = "0.0.1"
 description = "Drosophila gene symbol to ortholog CDSs, codon-aware alignment, and a Streamlit viewer"
-readme = "SPEC.md"
+readme = "README.md"
 requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]

@@ -8,9 +8,9 @@ wingman: a Python tool that takes a *D. melanogaster* gene symbol, fetches ortho
 
 ## Status
 
-Spec and project scaffolding only (`pyproject.toml`, `LICENSE`, an empty `src/wingman/` package, review fixtures). No pipeline code exists yet. The next step is Phase 0 in `SPEC.md` section 8. All decisions in section 9 are settled.
+Phase 0 in `SPEC.md` section 8 is in progress. `wingman.reference` and `scripts/download_reference.py` exist (reference-file download, with tests). No pipeline code exists yet; the next Phase 0 step is `http.py`. All decisions in section 9 are settled.
 
-The project is named **wingman**. The package will live at `src/wingman/`. `src/generate_logo.py` is a standalone script that writes the logo SVGs to the current directory.
+The project is named **wingman**. The package will live at `src/wingman/`. The logo SVGs are tracked in `assets/`; `python scripts/generate_logo.py` regenerates them (deterministic output).
 
 ## Environment
 
@@ -19,19 +19,28 @@ conda env create -f environment.yml
 conda activate wingman
 ```
 
+Reference files (FlyBase symbol tables) are not in the repository. Download them into `data/` once; the script skips files that are already there:
+
+```
+python scripts/download_reference.py              # add --orthology for the Alliance bulk file, --update for a newer release
+pytest tests/test_reference.py
+```
+
 Planned commands, valid once the phases that create them are done:
 
 ```
 pytest                       # offline; uses tests/fixtures/http as the cache
 pytest -m live               # live API contract tests, on demand only
-wingman tin --align msa --html --out out/
+wingman Cdk1 --align msa --html --out out/
 streamlit run app/streamlit_app.py
 ```
 
 ## Layout
 
 - `src/wingman/`: the package. `pyproject.toml` is the single dependency list; `environment.yml` installs from it.
-- `data/`: generated inputs, outputs, and reference files (for example the offline orthology file). Contents are git-ignored; write run outputs here, not in the repository root.
+- `data/`: generated inputs, outputs, and downloaded reference files (the FlyBase tables, the offline orthology file). Contents are git-ignored; write run outputs here, not in the repository root. Never commit reference files, trimmed or whole; the pipeline and tests read them from here and never download them.
+- `scripts/`: thin command-line wrappers around the package (`download_reference.py`) and the standalone `generate_logo.py`.
+- `assets/`: tracked logo SVGs for the app and the README.
 - `tests/fixtures/`: tracked. `alliance/` and `ensembl/` hold raw API responses from the spec review (see its `README.md`).
 
 ## Rules
@@ -47,6 +56,7 @@ streamlit run app/streamlit_app.py
 ## Facts that are easy to get wrong
 
 - Alliance search needs `category=gene_search_result`; orthologs are at `/api/gene/{curie}/orthologs` with `filter.stringency` and `limit=1000`. IDs must be CURIEs (`FB:FBgn0004110`).
+- Test genes: `Cdk1` (FBgn0004106) is the primary one, with exactly one stringent ortholog in each of the seven species. `tin` is the one-to-many case with no yeast ortholog.
 - Symbol matching is case-sensitive: `Dl` ≠ `dl`, `h` ≠ `H`.
 - Ensembl `/xrefs/symbol`: keep the prefix for HGNC and MGI, strip it for RGD, ZFIN, WB, SGD, Xenbase. `POST /sequence/id` takes at most 50 IDs.
 - Genetic code is per sequence (mitochondrial tables 2, 3, 5). Never hard-code table 1.
