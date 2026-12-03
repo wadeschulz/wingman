@@ -10,7 +10,7 @@ Species in v1: human, mouse, rat, zebrafish, *Xenopus tropicalis*, *C. elegans*,
 
 ## Status
 
-Early development. The design is complete and written down in [`SPEC.md`](SPEC.md), which is the source of truth. The fetch pipeline, the aligner, and the codon view work: `wingman` resolves a query, finds its orthologs, writes their CDSs with a manifest and a run log, and can write a codon-aware alignment (multiple or pairwise) as FASTA and as a standalone HTML page. The Streamlit app is not implemented yet. The plan is in `SPEC.md` section 8 and the Phase 0 findings are in [`PHASE0.md`](PHASE0.md).
+Early development. The design is complete and written down in [`SPEC.md`](SPEC.md), which is the source of truth. The fetch pipeline, the aligner, and the codon view work: `wingman` resolves a query, finds its orthologs, writes their CDSs with a manifest and a run log, and can write a codon-aware alignment (multiple or pairwise) as FASTA and as a standalone HTML page. The Streamlit app runs the same steps from a browser. The plan is in `SPEC.md` section 8 and the Phase 0 findings are in [`PHASE0.md`](PHASE0.md).
 
 ## How it will work
 
@@ -94,11 +94,15 @@ Common options:
 
 If a symbol has more than one meaning (`Dl`, `h`), `wingman` lists the candidates and exits; run it again with the FBgn you want. Run `wingman --help` for the full list.
 
-Not available yet:
+### The app
 
 ```
 streamlit run app/streamlit_app.py
 ```
+
+Enter a gene in the sidebar, choose the species and the orthology filter, and press **Run**. The *Orthologs* tab lists what was found; tick or untick rows to choose the sequences to align. The *Alignment* tab shows the codon alignment (multiple or pairwise) with display controls, *Downloads* has the FASTA files, the manifest, and a standalone HTML page of the alignment, and *Run info* has the data releases, QC flags, and the log. If a symbol has more than one meaning, the app lists the candidates to pick from.
+
+The app reads its settings from the environment or `.env` (see `.env.example`): `WINGMAN_OFFLINE=1` uses only cached responses, and `WINGMAN_REFERENCE_DIR` and `WINGMAN_FLYBASE_RELEASE` say where the FlyBase tables are and which release to use.
 
 ## Repository layout
 

@@ -1,6 +1,6 @@
 # wingman spec: Drosophila gene symbol → ortholog CDSs, codon alignment, and viewer
 
-Revision 7 (2026-12-03). Phases 0, 1, 2, and 3 are complete. Phase 0 findings are in `PHASE0.md`; what Phase 1 learned from the real tables and recorded responses is folded in below and marked **[data]**. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
+Revision 8 (2026-12-03). Phases 0–4 are complete. Phase 0 findings are in `PHASE0.md`; what Phase 1 learned from the real tables and recorded responses is folded in below and marked **[data]**. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
 
 ## 1. Overview
 
@@ -364,6 +364,7 @@ Layout:
 - QC-flagged rows get a badge with text (not colour alone) and a tooltip.
 - Tooltip per codon via `title`: species, gene ID, transcript ID, amino acid name, codon, alignment column, ungapped position.
 - Above the alignment: a summary line (mode, sequence and column counts, aligner and parameters), the pairwise statistics, warnings, and excluded records. Below it: the reference, what dots and highlights mean, and reading notes, including the isoform caveat of stage 4. Both can be switched off (`header`, `notes`).
+- The view's layout class is `wm-layout-{layout}`; `wm-scroll` is the scrolling container only.
 - Structure for tests and tools: each block is `div.wm-block[data-start][data-end]` (1-based columns); each sequence row is `div.wm-row.wm-seq[data-seq]`; each codon is `span.wm-c` holding `span.wm-n` (nucleotides) and `span.wm-a` (amino acid).
 
 Layouts:
@@ -407,14 +408,19 @@ MSAViewer facts **[ran]**:
 
 - **Branding:** `st.set_page_config(page_icon=…)` with `assets/logo-icon.svg`, and `st.logo` with `assets/logo-lockup.svg` and `icon_image=assets/logo-icon-transparent.svg`. Streamlit 1.68 accepts the SVG paths **[ran]**.
 - **Sidebar:** query input; species multiselect; stringency selector (`stringent` by default, or `all`, passed through to the Alliance filter); best-only; all-transcripts; Run button. Controls are disabled during a run.
+- **Settings:** the app has no flags. `wingman.config.app_settings()` reads `WINGMAN_OFFLINE` (use only the cache), `WINGMAN_REFERENCE_DIR`, and `WINGMAN_FLYBASE_RELEASE` from the environment or `.env`; `WINGMAN_CACHE_DIR` works as elsewhere. `.streamlit/config.toml` turns off Streamlit's usage statistics.
+- **Front-end helpers:** `wingman.summary` (no Streamlit in it) builds the manifest table, the default row selection, the notices about failed or missing sequences, and the QC summary.
 - **Run:** call `run_pipeline` with a callback feeding `st.status`. Partial failures show as warnings.
-- **State:** the current `PipelineResult` lives in `st.session_state`. Cross-session reuse comes from the on-disk HTTP cache. Do not put `st.cache_data` on `run_pipeline` (the callback is unhashable and is skipped on a cache hit **[ran]**). Use `st.cache_data` for `align()` and statistics only.
+- **State:** the current `PipelineResult` lives in `st.session_state`. Cross-session reuse comes from the on-disk HTTP cache. Do not put `st.cache_data` on `run_pipeline` (the callback is unhashable and is skipped on a cache hit **[ran]**). Use `st.cache_data` for `align()` and statistics only; the cache key is `alignment_key` and the records are passed unhashed.
+- **Widget state:** Streamlit drops a widget's value when the widget is not drawn (a closed lazy tab) or is redrawn disabled (the sidebar during a run) **[ran]**. The app therefore assigns every state key through `st.session_state` at the top of each run, which keeps the value. Without this the sidebar empties after a run and the mode and pair reset when another tab is opened.
 - **Tabs:**
   1. *Orthologs*: manifest as `st.dataframe` with `on_select="rerun"`, `selection_mode="multi-row"`, and `selection_default` set to every row with a CDS. Map row positions to `seq_id`. Fewer than two selected rows shows a message.
   2. *Alignment*: mode selector (MSA or pairwise), pair selectors with a stats panel in pairwise mode, display controls, and sub-tabs. Wrap it in `@st.fragment` so display changes rerun only the viewer. Changing mode, pair, or row selection re-runs `align()` only.
-  3. *Downloads*: CDS FASTA, aligned protein and codon FASTA, manifest TSV, standalone HTML. Use callable `data` with `on_click="ignore"`.
+  3. *Downloads*: CDS FASTA, aligned protein and codon FASTA, manifest TSV, run log, standalone HTML. Use callable `data` with `on_click="ignore"`. The alignment files are of the alignment on the Alignment tab (selection, mode, pair, display settings).
   4. *Run info*: log, release versions, QC summary.
-- Expensive tab bodies render lazily.
+- Expensive tab bodies render lazily: `st.tabs(..., key=, on_change="rerun")` and each tab's `.open` **[ran]**. The Orthologs tab is always drawn, because the other tabs read its row selection. `AppTest` opens a tab by setting the tabs key in session state, and sets a row selection by assigning `{"selection": {"rows": [...]}}` to the dataframe's key **[ran]**.
+- A `None` option in `st.selectbox` shows as "Choose an option"; the automatic layout is the string `auto` in the app **[ran]**.
+- The sub-tabs of the Alignment tab arrive with the optional views (Phases 5–7); until then the tab holds the codon view only.
 - Standalone HTML export: the full alignment in wrapped layout with the current mode, colour scheme, and row selection, from the same `render()` function. The CLI `--html` flag uses it too.
 - Handled states: ambiguous query (show candidates and let the user pick), unresolved query, zero orthologs, a species with no CDS, reference fetch failed (warning; first row becomes the reference), very large alignment (windowed layout).
 
@@ -516,11 +522,12 @@ Status: complete on 2026-12-03 (`tests/test_align.py`, `tests/test_cli.py`). The
 **Phase 3: codon viewer.**
 `colors.py`, `render.py` with all three layouts and all controls, and the CLI `--html` export.
 *Accept:* structural and round-trip tests pass; `wingman Cdk1 --align msa --html` opens in a browser and passes the manual checklist; registration matches EMBOSS needle in the two named regions.
-Status: complete on 2026-12-03 (`tests/test_viewer.py`), apart from three checklist items that need a person at a browser (`TODO.md`): hover tooltips, the name column staying put while scrolling, and the look on a dark Streamlit page. The round trip passes for all three layouts on `Cdk1`, `mt:CoI`, and `tin` (MSA) and `Cdk1` (pairwise). Layout, colours, differences mode, highlighting, and greyed columns were checked on headless-Firefox screenshots. The EMBOSS comparison is under section 7.
+Status: complete on 2026-12-03 (`tests/test_viewer.py`), apart from checklist items that need a person at a browser (`TODO.md`): hover tooltips and the look on a dark Streamlit page. The name column staying put while scrolling was confirmed in Phase 4. The round trip passes for all three layouts on `Cdk1`, `mt:CoI`, and `tin` (MSA) and `Cdk1` (pairwise). Layout, colours, differences mode, highlighting, and greyed columns were checked on headless-Firefox screenshots. The EMBOSS comparison is under section 7.
 
 **Phase 4: Streamlit app.**
 Sidebar, run with progress, session state, tabs, downloads, error states.
 *Accept:* `AppTest` smoke tests pass offline for `Cdk1`, an ambiguous query, and a zero-ortholog query; a full run from query to rendered alignment works in the browser.
+Status: complete on 2026-12-03 (`tests/test_app.py`). The browser run was done offline on the recorded cache in headless Firefox driven through geckodriver: `Cdk1` from query to the orthologs table, the MSA and pairwise views, the downloads, and the run info, with no errors; the name column stays in place when the alignment is scrolled sideways. Not yet done by a person: a live (online) run, a dark page theme, and hover tooltips (`TODO.md`).
 
 **Phase 5 (optional): MSAViewer spike, half a day.**
 Vendor `@jlab-contrib/msa@1.1.2` with its licence and a recorded sha256, embed it with `st.iframe`, and check: renders offline; names correct; logo and conservation bars; custom colour scheme; responsive at 10 × 1500 columns; domain features from the FlyBase `/domain/{FBpp}` endpoint mapped to alignment columns.

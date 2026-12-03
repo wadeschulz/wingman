@@ -337,7 +337,7 @@ def render(alignment: CodonAlignment, options: RenderOptions | None = None) -> s
     layout = choose_layout(alignment, options)
     ranges = column_ranges(alignment, options)
     parts = [_css(options, renderer.name_width),
-             f'<div class="wm-view wm-{layout}" data-layout="{layout}">']
+             f'<div class="wm-view wm-layout-{layout}" data-layout="{layout}">']
     if options.header:
         parts.append(renderer.header(layout, ranges))
     parts.append('<div class="wm-scroll">')
