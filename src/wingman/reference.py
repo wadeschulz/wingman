@@ -6,6 +6,7 @@ repository checkout) and are never committed. See SPEC.md section 3, stages 1 an
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import re
 import time
@@ -85,6 +86,17 @@ def flybase_tables(directory: Path, release: str | None = None) -> dict[str, Pat
     return found
 
 
+def orthology_file(directory: Path) -> Path:
+    """Local path of the Alliance bulk orthology file; raises ``ReferenceMissing`` if absent."""
+    path = find_local(directory, ORTHOLOGY_PATTERN)
+    if path is None:
+        raise ReferenceMissing(
+            f"Alliance orthology file not found in {directory}. "
+            "Run: python scripts/download_reference.py --orthology"
+        )
+    return path
+
+
 def _flybase_dir(release: str | None, subdir: str) -> str:
     """Listing URL for a table directory: ``current``, or a release such as ``fb_2026_03``."""
     if release is None:
@@ -135,10 +147,13 @@ class _Fetcher:
         return r
 
     def download(self, url: str, dest: Path, md5: str | None = None) -> None:
-        """Stream ``url`` to ``dest`` atomically, checking that it is gzip (and its md5)."""
+        """Stream ``url`` to ``dest`` atomically, checking that it is gzip.
+
+        ``md5`` is the checksum of the decompressed content, which is what the
+        Alliance file service reports.
+        """
         self._wait()
         part = dest.with_name(dest.name + ".part")
-        digest = hashlib.md5()
         try:
             with self.client.stream("GET", url) as r:
                 r.raise_for_status()
@@ -149,17 +164,28 @@ class _Fetcher:
                         if first and not chunk.startswith(GZIP_MAGIC):
                             raise ReferenceError(f"not a gzip file: {url}")
                         first = False
-                        digest.update(chunk)
                         fh.write(chunk)
                     if first:
                         raise ReferenceError(f"empty response: {url}")
-            if md5 and digest.hexdigest() != md5:
+            if md5 and _md5_of_gzip(part) != md5:
                 raise ReferenceError(f"md5 mismatch for {url}")
             part.replace(dest)
         except httpx.HTTPError as e:
             raise ReferenceError(f"download failed: {url}: {e}") from e
         finally:
             part.unlink(missing_ok=True)
+
+
+def _md5_of_gzip(path: Path) -> str:
+    """md5 of a gzip file's decompressed content."""
+    digest = hashlib.md5()
+    try:
+        with gzip.open(path, "rb") as fh:
+            while chunk := fh.read(1 << 20):
+                digest.update(chunk)
+    except (OSError, EOFError) as e:
+        raise ReferenceError(f"not a readable gzip file: {path.name}") from e
+    return digest.hexdigest()
 
 
 def _remote_flybase(

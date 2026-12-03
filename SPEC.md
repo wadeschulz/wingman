@@ -1,6 +1,6 @@
 # wingman spec: Drosophila gene symbol → ortholog CDSs, codon alignment, and viewer
 
-Revision 4 (2026-12-03). Phase 0 is complete; its findings are in `PHASE0.md` and are folded in below. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
+Revision 5 (2026-12-03). Phases 0 and 1 are complete. Phase 0 findings are in `PHASE0.md`; what Phase 1 learned from the real tables and recorded responses is folded in below and marked **[data]**. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
 
 ## 1. Overview
 
@@ -101,12 +101,18 @@ Fallback source: Alliance search **[live]**.
 - Results are relevance-ranked, so do not page through short symbols (`q=h` has over 33,000 hits). Always filter to D. mel; zebrafish also has a gene called `tin`.
 
 Matching rule, in order:
-1. Input looks like an FBgn: accept it, mapping a secondary FBgn to its primary.
-2. Input matches an annotation ID (`CG…`): accept.
-3. Case-sensitive match on a current D. mel symbol: accept.
-4. Otherwise collect case-sensitive synonym matches and case-insensitive symbol matches together. Accept only if there is exactly one candidate and it is a case-exact synonym. In every other case raise `AmbiguousSymbol` with the candidate list.
+1. Input looks like an FBgn (case-insensitive, an `FB:` prefix is allowed): accept it, mapping a secondary FBgn to its primary.
+2. Input is the current annotation ID of a gene (`CG…` or `CR…`): accept.
+3. Case-sensitive match on a current D. mel symbol: accept. Then a secondary annotation ID: accept. The symbol goes first because in 35 cases a gene without a gene model has another gene's old annotation ID as its symbol (`CG15281`) **[data]**.
+4. Otherwise collect case-sensitive synonym matches and case-insensitive symbol matches together, one candidate per gene. Accept only if there is exactly one candidate and it is a case-exact synonym. In every other case raise `AmbiguousSymbol` with the candidate list. A gene that matches both ways (`CDK1` is a synonym of `Cdk1` and matches its symbol by case) is one synonym candidate, so it is accepted; reading it as ambiguous would reject about 8,000 otherwise unique synonyms **[data]**.
 
-Why case-sensitive: `Dl` is a synonym of *Delta* (FBgn0000463) but matches the symbol `dl` (*dorsal*) case-insensitively; `h` is a synonym of *hairy* (current symbol `hry`) but matches `H` (*Hairless*) **[live]**. Current D. mel symbols have no case-insensitive collisions among themselves, so the hazard is synonym versus symbol.
+Further rules **[data]**:
+- A secondary FBgn or secondary annotation ID that belongs to more than one current gene (788 of 13,889 secondary FBgns, 535 of 3,801 secondary annotation IDs; `FBgn0052954` → *Adh* and *Adhr*) raises `AmbiguousSymbol`.
+- Only the symbol-synonym column is searched, so a full name (`Cyclin-dependent kinase 1`) does not resolve from the tables.
+- The Alliance fallback runs only when the tables give no match at all, and it is stricter: a gene whose symbol matches only by case is never accepted, even if the query is also its synonym. The search returns a ranked sample of at most 50 hits, so the other meaning can be missing (the search for `Dl` returns *dorsal* but not *Delta*). Offline, an unknown symbol therefore ends as a cache miss, not `UnresolvedSymbol`.
+- Table format (`fb_2026_03`): 17,871 annotation rows, all `Dmel`; 32,192 `Dmel` genes in the synonym table, 14,321 of them without a gene model and so absent from the annotation table. Secondary IDs are comma-separated; synonyms are separated by `|`. Symbols contain `\`, `:`, `(`, `)`, `[`, `]`. Both tables load in about 0.3 s.
+
+Why case-sensitive: `Dl` is a case-exact synonym of both *Delta* (FBgn0000463) and *dorsal* (symbol `dl`), and `h` of both *hairy* (symbol `hry`) and *Hairless* (`H`) **[data]**, so neither can be resolved by guessing. Current D. mel symbols have no case-insensitive collisions among themselves, so the hazard is synonym versus synonym or symbol.
 
 ### Stage 2. Orthologs
 
@@ -122,31 +128,36 @@ Why case-sensitive: `Dl` is a synonym of *Delta* (FBgn0000463) but matches the s
 - Method count is `len(Matched)`; total methods is `len(Matched) + len(NotMatched)`. There are no numeric fields.
 - `--best-only` keeps records with `isBestScore = Yes`.
 - One-to-many: keep all, ordered by (best, best-reverse, method count) descending.
-- Offline and large batches: the bulk file via `https://fms.alliancegenome.org/api/datafile/by/ORTHOLOGY-ALLIANCE?latest=true` → `s3Path`. It is stringent-only and can lag the live release (9.0.0 file against a 9.2.0 site), so `--stringency all` is unavailable offline. The response is a one-element list; use its `s3Url` and check the download against `md5Sum` **[live]**. `scripts/download_reference.py --orthology` fetches it into the reference directory alongside the FlyBase tables.
+- Bulk file (`--orthologs file`, `orthology_source="file"`): the ortholog list is read from the Alliance bulk orthology file in the reference directory instead of the API. Fetch it with `scripts/download_reference.py --orthology`; the endpoint is `https://fms.alliancegenome.org/api/datafile/by/ORTHOLOGY-ALLIANCE?latest=true`, a one-element list whose `s3Url` is the file and whose `md5Sum` is the checksum of the decompressed content, not of the `.gz` **[live]**.
+  - Format **[live]**: a `#` header block (with `Orthology Filter: Stringent` and `Alliance Database Version`), a column line, then 13 tab-separated fields: gene 1 and gene 2 (ID, symbol, taxon, species name each), `Algorithms` (`|`-separated), `AlgorithmsMatch`, `OutOfAlgorithms`, `IsBestScore`, `IsBestRevScore`. Every pair appears in both directions; only rows whose first gene is a fly gene are read (95,506 rows, 9,376 fly genes, about 0.6 s to load).
+  - It is stringent-only, so `--stringency all` with `--orthologs file` is a usage error. It has no confidence value, and it can lag the site (a 9.0.0 file against a 9.2.0 site), so symbols and sets can differ slightly from the API. For `Cdk1`, `tin`, `mt:CoI`, and `rpr` the file and the API give the same genes, scores, and method counts **[live]**. The manifest header records the file name, its release, and its date.
+  - A gene absent from the file has no stringent orthologs; the file cannot distinguish that from an unknown gene, which is safe because stage 1 has already resolved the gene.
+  - What it does not do: make a run fully offline. Stages 3–5 still need the Alliance gene record and Ensembl for every ortholog, so an offline run works only for genes already in the HTTP cache. The file saves one API call per query and pins the ortholog list to a file release, which is what matters for large batches.
 - Provenance: `GET /api/releaseInfo` → `releaseVersion`, `releaseDate`.
 - OpenAPI document: `https://www.alliancegenome.org/openapi`. It lists parameters but not useful response schemas, so fixtures are still required.
 
 ### Stage 3. Map ortholog → CDS source ID
 
-1. **Alliance cross-references (primary).** `GET /api/gene/{curie}` → `gene.crossReferences[].referencedCurie` with prefix `ENSEMBL:`. Present for human, mouse, rat, zebrafish, worm, *X. tropicalis*; absent for yeast **[live]**. The same record carries `NCBI_Gene:<id>` for every species.
+1. **Alliance cross-references (primary).** `GET /api/gene/{curie}` → `gene.crossReferences[].referencedCurie` with prefix `ENSEMBL:`. Present for human, mouse, rat, zebrafish, worm, *X. tropicalis*; absent for yeast **[live]**. The same record carries `NCBI_Gene:<id>` for every species. Exception **[data]**: not every record has `NCBI_Gene` (zebrafish *mt-co1* has none).
 2. **Ensembl xref (secondary).** `GET /xrefs/symbol/{ensembl_species}/{id}` using the prefix rule in the species table. Do not use `/xrefs/name`, which returns xref records, not gene IDs.
 3. **NCBI (fallback).** Use the `NCBI_Gene` ID from step 1. This is the route *X. laevis* would use after v1; v1 drops ortholog records with taxon 8355.
 
-The routes are tried in this order by default. The mapping function takes the ordered route list as a parameter, so a test can force `ncbi` alone. No v1 species reaches the NCBI route in the normal case (yeast resolves at step 2), so without this the fallback would go untested.
+The routes are tried in this order by default. The mapping function takes the ordered route list as a parameter, so a test can force `ncbi` alone. The NCBI route is reached in normal use, though rarely **[data]**: in the `tin` (`all`) set, *X. tropicalis* `LOC100485697` has no Ensembl cross-reference and no `/xrefs/symbol` hit, and is fetched through NCBI.
 
 One-to-many handling:
 - Rat cross-references include strain assemblies (one reference gene plus three others for `RGD:620520`) **[live]**. Look each ID up and keep only those whose `species` equals the Ensembl name in the species table.
 - If more than one gene remains (for example human alternate haplotypes), keep the one on a primary chromosome; if still tied, record all in the manifest and take the lowest stable ID.
-- A cross-referenced ID that is retired in the current Ensembl release is a miss; fall through to the next route and record why. This happens in practice: two rat IDs in the `tin` (`all`) set, such as `ENSRNOG00000060782`, come back `null` from Ensembl 116 **[live]**.
+- A cross-referenced ID that is retired in the current Ensembl release is a miss for that ID, with a note in the log. The gene falls through to the next route only if no other ID remains. In both recorded cases (two rat genes in the `tin` (`all`) set, such as `ENSRNOG00000060782`) the Alliance record also lists a current ID, so the gene still maps by `alliance_xref` **[data]**.
+- "Primary chromosome" is judged from the seq region name, since the lookup record has no coordinate-system field: the species' mitochondrial region, or a name matching `\d{1,2}[LR]?|[XYWZ]|[IVX]+`. No recorded gene needs this tie-break, so it is tested with mocks only. `other_candidates` lists every same-species ID that was not chosen.
 
 ### Stage 4. Select transcript
 
 - `GET /lookup/id/{gene_id}?expand=1`, or `POST /lookup/id` with `{"ids":[…]}` (max 1000 IDs) **[live]**. Transcripts carry `is_canonical`, `biotype`, and `Translation{id,length}` (length in amino acids).
 - Ensembl flags exactly one canonical transcript per gene, so the fallback is for a canonical transcript that is not usable.
-- Policy: the canonical transcript if its biotype is `protein_coding` and it has a `Translation`. Otherwise the `protein_coding` transcript with the greatest `Translation.length`; ties broken by complete CDS (start to stop), then by lexicographically smallest stable ID. Record the reason.
+- Policy: the canonical transcript if its biotype is `protein_coding` and it has a `Translation`. Otherwise the `protein_coding` transcript with the greatest `Translation.length`; ties broken by complete CDS (start to stop), then by lexicographically smallest stable ID. Record the reason. The complete-CDS tie-break is not implemented: the lookup record does not say whether a CDS is complete, so a tie on length goes straight to the smallest ID **[data]**.
 - A gene with no `protein_coding` transcript is skipped with reason `non_coding`.
 - `--all-transcripts` returns every `protein_coding` transcript. Transcripts with identical CDSs are kept in the FASTA but collapsed to one row for alignment, with the others listed in the manifest.
-- NCBI route: `elink.fcgi?dbfrom=gene&db=nuccore&linkname=gene_nuccore_refseqrna&id={gene_id}` returns nuccore UIDs, not accessions; `esummary.fcgi?db=nuccore&id={uid}` gives `accessionversion` **[live]**. Prefer MANE Select (human), then `NM_` over `XM_`, then longest CDS, then lowest accession. Never use `NR_`/`XR_`.
+- NCBI route: `elink.fcgi?dbfrom=gene&db=nuccore&linkname=gene_nuccore_refseqrna&id={gene_id}` returns nuccore UIDs, not accessions; `esummary.fcgi?db=nuccore&id={uid}` gives `accessionversion` **[live]**. Prefer MANE Select (human), then `NM_` over `XM_`, then longest CDS, then lowest accession. Never use `NR_`/`XR_`. Implemented so far: `NM_` before `XM_`, then the lowest accession. MANE Select and longest CDS are not in `esummary` and are not implemented.
 - The Drosophila reference uses the same policy through Ensembl (`drosophila_melanogaster`). FlyBase is its fallback: `GET https://api.flybase.org/api/v1.0/sequence/id/{FBgn}/CDS` returns one record per protein isoform (FBpp) with no canonical flag, so take the longest CDS, then the lowest FBpp, and de-duplicate identical sequences. Record FBtr and FBpp.
 - Independently chosen canonical isoforms can differ in exon content. Large indels between orthologs may be isoform artefacts; say so in the viewer's help text.
 
@@ -164,7 +175,7 @@ Genetic code, chosen per sequence and recorded:
 Per-sequence fields derived from the upper-cased `cds_raw`:
 - `codons`: complete frame-0 codons, excluding the terminal stop.
 - `terminal_stop`: the codon string, or none. Set only when the length is divisible by 3 and the last codon is a stop in the sequence's genetic code.
-- `leftover`: trailing 0–2 bases. Frame 0 is safe for Ensembl because incomplete 5′ ends are N-padded.
+- `leftover`: trailing 0–2 bases. Frame 0 is used throughout. Ensembl does not N-pad incomplete ends in practice **[data]**: none of the 116 recorded CDSs contains an `N`, and non-canonical transcripts that start or stop mid-CDS (`ENSXETT00000079119`, `ENST00000519078`) come back unpadded. Their frame-0 translations still equal the source protein.
 - `protein_display`: translation of `codons` under the chosen table, first residue translated literally. May contain `*`, `X`, and `U`.
 - Ensembl's source protein writes `M` for an alternative start codon (zebrafish *mt-co1* starts `GTG`, worm *ctc-1* starts `ATT`), where the literal translation is `V` or `I` **[live]**. Fly *mt:CoI* starts `TCG` and Ensembl gives `S`. The translation check therefore compares from the second residue on, and accepts a first-residue difference only when the source has `M`.
 - A CDS can legitimately lack a stop codon: worm *ctc-1* ends `AAT`. Human *MT-CO1* ends `AGA`, a stop only in table 2 **[live]**.
@@ -179,7 +190,7 @@ QC flags, each with a severity:
 | `leftover_bases` | Length not divisible by 3; report the bases | warn |
 | `internal_stop` | Stop codon inside `codons` under the chosen table | warn |
 | `ambiguous_bases` | Characters other than A, C, G, T | warn |
-| `cds_5prime_incomplete`, `cds_3prime_incomplete` | N-padded or flagged partial CDS | warn |
+| `cds_5prime_incomplete`, `cds_3prime_incomplete` | CDS starts or ends with `N`, or the NCBI header marks it partial. Ensembl's own partial-CDS flags are not in the lookup record, so a truncated Ensembl transcript shows up as `nonstandard_start`, or `no_terminal_stop` with `leftover_bases`, instead **[data]** | warn |
 | `translation_mismatch` | `protein_display` differs from the source protein apart from recorded `U` overrides and an `M` at an alternative start | warn |
 | `empty_cds` | No complete codon | exclude from alignment |
 
@@ -187,7 +198,7 @@ Flagged sequences stay in the outputs and the viewer unless the severity is "exc
 
 ### Outputs
 
-A unique `seq_id` identifies every sequence everywhere (FASTA, manifest, alignment, filenames): `{species_code}_{transcript_id}`, sanitised to `[A-Za-z0-9_.-]`. Species codes: `Dmel`, `Hsap`, `Mmus`, `Rnor`, `Drer`, `Xtro`, `Cele`, `Scer`. Output filenames use the FBgn, not the symbol, because fly symbols contain characters such as `:` and `(` (`mt:CoI`, `l(1)10Cb`).
+A unique `seq_id` identifies every sequence everywhere (FASTA, manifest, alignment, filenames): `{species_code}_{transcript_id}`, sanitised to `[A-Za-z0-9_.-]`. If two Alliance genes map to the same transcript, the first keeps the sequence and the second gets a manifest row with status `skipped` and reason `same_transcript_as:{gene}`. Species codes: `Dmel`, `Hsap`, `Mmus`, `Rnor`, `Drer`, `Xtro`, `Cele`, `Scer`. Output filenames use the FBgn, not the symbol, because fly symbols contain characters such as `:` and `(` (`mt:CoI`, `l(1)10Cb`).
 
 1. `{FBgn}_ortholog_cds.fasta`. Header: `>{seq_id} species={token} gene={curie} symbol={symbol} transcript={id} best={Y|N} best_rev={Y|N} methods={matched}/{total}`. The first token is whitespace-free and unique.
 2. `{FBgn}_manifest.tsv`. One row per (gene, selected transcript), plus the `role=query` row. Columns:
@@ -196,7 +207,7 @@ A unique `seq_id` identifies every sequence everywhere (FASTA, manifest, alignme
    - mapping: route (`alliance_xref`, `ensembl_xref`, `ncbi`), source gene ID, transcript ID and version, protein ID, assembly, other candidate IDs
    - sequence: transcript selection reason, genetic code table, CDS length, protein length, terminal stop present, QC flags
    - status: `ok` / `skipped` / `failed`, reason, source, retrieval date
-   - A `#`-prefixed header block gives the Alliance release, Ensembl release, Ensembl Genomes version, FlyBase data version, and tool version.
+   - A `#`-prefixed header block gives the Alliance release, Ensembl release, Ensembl Genomes version, FlyBase data version, and tool version. Lines are `# key: value`; run parameters are `# param.{name}: value`. Read the file with `wingman.writers.read_manifest`, or with pandas using `skiprows` for the header block; `comment="#"` is unsafe because pandas cuts a row at a `#` inside a value.
 3. `{FBgn}_run.log`: parameters, release identifiers, requests made, cache hits, failures. The same lines are held in `PipelineResult` for the app.
 4. With `--align`: `{FBgn}_protein_aligned.fasta`, `{FBgn}_codon_aligned.fasta`, or for pairwise `{FBgn}_{seqidA}_vs_{seqidB}_{protein|codon}_aligned.fasta`.
 5. With `--html`: standalone HTML of the alignment (section 5).
@@ -204,15 +215,19 @@ A unique `seq_id` identifies every sequence everywhere (FASTA, manifest, alignme
 ### CLI
 
 ```
-wingman QUERY [--species TOKEN ...] [--stringency {stringent,all}] [--best-only]
+wingman QUERY [--species TOKEN ...] [--stringency {stringent,all}] [--orthologs {api,file}]
+             [--best-only]
              [--all-transcripts] [--no-reference]
              [--align {none,msa,pairwise}] [--pair SEQID_A SEQID_B] [--html]
-             [--out DIR] [--cache-dir DIR] [--refresh] [--offline] [-v]
+             [--out DIR] [--reference-dir DIR] [--flybase-release fb_YYYY_MM]
+             [--cache-dir DIR] [--refresh] [--offline] [-v]
 wingman --batch FILE [same options]
 ```
 
 - Batch file: one query per line, `#` comments allowed. Each query gets its own output files. An unresolved or ambiguous query is recorded in `batch_summary.tsv` and the batch continues.
-- Exit codes: 0 success; 1 at least one query failed or was ambiguous; 2 usage error.
+- Exit codes: 0 success; 1 at least one query failed or was ambiguous; 2 usage error. A cache miss in offline mode and missing reference tables also exit 1.
+- `--align`, `--pair`, and `--html` are added in Phases 2 and 3. `--out` defaults to the current directory, `--reference-dir` to `./data`, and `--flybase-release` to the newest release present.
+- FASTA header fields that do not apply to the query row are written as `NA`.
 - Zero orthologs is a success: write the manifest with the query row only.
 
 ### Cross-cutting requirements
@@ -450,7 +465,7 @@ LICENSE                             # GPL-3.0-or-later
 
 ## 7. Testing
 
-- **Fixtures:** raw Alliance and Ensembl responses from the spec review are in `tests/fixtures/alliance/` and `tests/fixtures/ensembl/` (see `tests/fixtures/README.md`) for parser tests. For everything else, the on-disk cache is the fixture format. In Phase 0 it is recorded by `scripts/record_fixtures.py`, which makes the requests for every test query through `wingman.http`. From Phase 1 on, re-record with `WINGMAN_CACHE_DIR=tests/fixtures/http wingman Cdk1 --refresh` (and likewise for the other test queries); do this whenever the pipeline's requests differ from the ones the script made. Tests run with `--offline`. No test touches the network by default.
+- **Fixtures:** raw Alliance and Ensembl responses from the spec review are in `tests/fixtures/alliance/` and `tests/fixtures/ensembl/` (see `tests/fixtures/README.md`) for parser tests. For everything else, the on-disk cache is the fixture format. `scripts/record_fixtures.py` records it by running the pipeline itself for every test query and option set against the live APIs, so the cache holds exactly the requests the pipeline makes; run it again whenever a stage adds or changes a request (cached items are not fetched again). Tests run with `--offline`. No test touches the network by default.
 - **FlyBase tables:** not committed, in full or trimmed. Resolver unit tests write small synthetic tables in the real format to a temporary directory (rows defined in the test code, including the `Dl`/`dl` and `h`/`H` collision sets). Tests that run the whole pipeline read the real tables from `data/`, pinned to one FlyBase release (`fb_2026_03`, the release the HTTP fixtures were recorded against; one constant in `tests/conftest.py`). They fail with the `ReferenceMissing` message, which names `scripts/download_reference.py --release fb_2026_03`, if that release is not there; they never download and never skip. Bump the pin only when re-recording the fixtures. The download code is tested with a mock transport.
 - **Live contract tests:** `pytest -m live`, run on demand and never blocking. Assert response shapes and invariants, not exact ortholog sets, which change between releases.
 - **Viewer:** structural assertions, plus a round-trip test that parses the rendered HTML back into per-row codon strings and compares them with the `CodonAlignment`, for all three layouts. Avoid whole-file snapshots.
@@ -482,6 +497,7 @@ Status: complete on 2026-12-03. See `PHASE0.md`.
 **Phase 1: fetch pipeline.**
 Stages 1–5 behind `run_pipeline`, with models, writers, CLI, and batch mode, on the HTTP layer from Phase 0. Re-record `tests/fixtures/http/` with the CLI if the pipeline's requests differ from the Phase 0 recording.
 *Accept:* offline, `wingman Cdk1` writes a manifest and FASTA with one row for each of the seven v1 species plus the query row, all passing QC; `wingman tin` rows match the recorded stringent set (twelve orthologs, none in yeast); `wingman mt:CoI` produces no false `internal_stop` flags; `wingman Dl` exits 1 listing candidates; a three-line batch file completes with one ambiguous entry.
+Status: complete on 2026-12-03. All five checks pass offline (`tests/test_pipeline.py`, `tests/test_cli.py`). `wingman tin --stringency all` also runs offline: 70 rows, one through the NCBI route.
 
 **Phase 2: alignment.**
 `translate.py`, then `pairwise.py`, `msa.py`, `stats.py`, and the CLI `--align` and `--pair` flags.
@@ -524,6 +540,7 @@ README (a first version exists; bring it up to date with the working commands), 
 | Primary test gene | `Cdk1` (one stringent ortholog in every v1 species). `tin` stays as the one-to-many and missing-species case | Decided |
 | Reference files | Never committed, whole or trimmed. `scripts/download_reference.py` fetches them into `data/`; the pipeline does not download them itself | Decided |
 | Tests that need FlyBase tables | Split: resolver unit tests use synthetic tables written by the test; whole-pipeline tests read the real tables from `data/`, pinned to release `fb_2026_03`, and fail if they are missing (section 7) | Decided |
+| Ortholog source | The Alliance API by default; `--orthologs file` reads the bulk orthology file (stringent only) | Decided |
 | Missing reference files | Error only. Neither `run_pipeline` nor the CLI or app downloads them; the error names the script | Decided |
 | Settings file | Optional git-ignored `.env`, loaded with `python-dotenv` by entry points; shell variables win | Decided |
 | Rate-limit verification | Not tested; documented figures are used (section 8, Phase 0 step 1) | Decided |

@@ -1,0 +1,191 @@
+"""Write a PipelineResult to disk: FASTA, manifest, run log. SPEC.md section 3, Outputs.
+
+Manifest layout: a block of ``# key: value`` lines, then the column line, then one
+tab-separated line per row. Only the leading ``#`` lines are comments. A value may
+itself contain ``#``, so readers must skip the leading block (``read_manifest``, or
+``skiprows=manifest_header_lines(text)`` in pandas) rather than treat ``#`` as a
+comment character anywhere in the file.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from wingman.models import MANIFEST_COLUMNS, CdsRecord, ManifestRow, PipelineResult
+
+FASTA_WIDTH = 60
+NOT_APPLICABLE = "NA"  # header value for a field that has no value, e.g. best= on the query
+PARAMETER_PREFIX = "param."
+BATCH_COLUMNS: tuple[str, ...] = ("query", "status", "fbgn", "symbol", "rows", "message")
+
+_WHITESPACE = re.compile(r"\s+")
+_LINE_BREAKING = re.compile("[\t\n\r\v\f\x1c-\x1e\x85\u2028\u2029]+")
+
+
+def _cell(value: object) -> str:
+    """A value safe for one TSV cell or one log line: tabs and line breaks become a space."""
+    return _LINE_BREAKING.sub(" ", str(value))
+
+
+def _token(value: object) -> str:
+    """A whitespace-free FASTA header value; an empty value becomes ``NA``."""
+    return _WHITESPACE.sub("_", str(value).strip()) or NOT_APPLICABLE
+
+
+# ------------------------------------------------------------------------------ FASTA
+
+
+def fasta_header(record: CdsRecord, row: ManifestRow | None = None) -> str:
+    """The header line for one record, without the leading ``>``.
+
+    ``row`` is the manifest row with the same ``seq_id``. Orthology fields that are
+    empty there (the query row), or all of them when ``row`` is None, are ``NA``.
+    """
+    values = row.values if row is not None else {}
+    matched = values.get("methods_matched_count", "")
+    total = values.get("methods_total", "")
+    methods = f"{matched}/{total}" if matched and total else ""
+    fields = (
+        ("species", record.species.token),
+        ("gene", record.mapping.gene_curie),
+        ("symbol", record.mapping.symbol),
+        ("transcript", record.choice.transcript_id),
+        ("best", values.get("best", "")),
+        ("best_rev", values.get("best_reverse", "")),
+        ("methods", methods),
+    )
+    return " ".join([_token(record.seq_id), *(f"{key}={_token(value)}" for key, value in fields)])
+
+
+def fasta_text(result: PipelineResult) -> str:
+    """The CDS FASTA: one entry per record, with the header format of the spec.
+
+    Sequences are wrapped at 60 columns. A record with an empty CDS is a header line only.
+    """
+    rows = {row["seq_id"]: row for row in result.rows if row["seq_id"]}
+    lines: list[str] = []
+    for record in result.records:
+        lines.append(">" + fasta_header(record, rows.get(record.seq_id)))
+        cds = record.cds
+        lines.extend(cds[i : i + FASTA_WIDTH] for i in range(0, len(cds), FASTA_WIDTH))
+    return "".join(line + "\n" for line in lines)
+
+
+# --------------------------------------------------------------------------- manifest
+
+
+def header_metadata(result: PipelineResult) -> dict[str, str]:
+    """The run description shared by the manifest header block and the log, in order.
+
+    Run parameters are keyed ``param.{name}``.
+    """
+    meta = result.metadata
+    header = {
+        "wingman_version": meta.tool_version,
+        "alliance_release": meta.alliance_release,
+        "ensembl_release": meta.ensembl_release,
+        "ensembl_genomes_release": meta.ensembl_genomes_release,
+        "flybase_release": meta.flybase_release,
+        "retrieved": meta.retrieved,
+        "query": result.query,
+        "query_fbgn": result.resolved.fbgn,
+        "query_symbol": result.resolved.symbol,
+    }
+    for name, value in meta.parameters.items():
+        header[PARAMETER_PREFIX + _WHITESPACE.sub("_", str(name)).replace(":", "_")] = value
+    return {key: _cell(value).strip() for key, value in header.items()}
+
+
+def manifest_text(result: PipelineResult) -> str:
+    """The manifest TSV: a ``#`` header block, the column line, one line per row."""
+    lines = [f"# {key}: {value}".rstrip() for key, value in header_metadata(result).items()]
+    lines.append("\t".join(MANIFEST_COLUMNS))
+    for row in result.rows:
+        lines.append("\t".join(_cell(row.values.get(column, "")) for column in MANIFEST_COLUMNS))
+    return "".join(line + "\n" for line in lines)
+
+
+def manifest_header_lines(text: str) -> int:
+    """How many leading ``#`` lines a manifest has: the ``skiprows`` value for pandas."""
+    count = 0
+    for line in text.split("\n"):
+        if not line.startswith("#"):
+            break
+        count += 1
+    return count
+
+
+def read_manifest(text: str) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """Parse a manifest into its header metadata and its rows (column name to value).
+
+    Raises ValueError if the column line is missing or a row has the wrong field count.
+    """
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    n_header = manifest_header_lines(text)
+    metadata: dict[str, str] = {}
+    for line in lines[:n_header]:
+        key, _, value = line[1:].partition(":")
+        metadata[key.strip()] = value.strip()
+    if len(lines) <= n_header:
+        raise ValueError("manifest has no column line")
+    columns = lines[n_header].split("\t")
+    rows: list[dict[str, str]] = []
+    for number, line in enumerate(lines[n_header + 1 :], start=n_header + 2):
+        cells = line.split("\t")
+        if len(cells) != len(columns):
+            raise ValueError(
+                f"manifest line {number}: {len(cells)} fields, expected {len(columns)}"
+            )
+        rows.append(dict(zip(columns, cells, strict=True)))
+    return metadata, rows
+
+
+# -------------------------------------------------------------------------------- log
+
+
+def log_text(result: PipelineResult) -> str:
+    """The run log: releases, query and parameters as ``key: value``, then the log lines."""
+    lines = [f"{key}: {value}".rstrip() for key, value in header_metadata(result).items()]
+    lines.append("")
+    lines.extend(_cell(line) for line in result.log)
+    return "".join(line + "\n" for line in lines)
+
+
+# ------------------------------------------------------------------------------ files
+
+
+def _write(path: Path, text: str) -> Path:
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+    return path
+
+
+def write_outputs(result: PipelineResult, out_dir: Path) -> dict[str, Path]:
+    """Write ``{FBgn}_ortholog_cds.fasta``, ``{FBgn}_manifest.tsv`` and ``{FBgn}_run.log``.
+
+    Returns ``{"fasta": path, "manifest": path, "log": path}``.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fbgn = result.fbgn
+    return {
+        "fasta": _write(out_dir / f"{fbgn}_ortholog_cds.fasta", fasta_text(result)),
+        "manifest": _write(out_dir / f"{fbgn}_manifest.tsv", manifest_text(result)),
+        "log": _write(out_dir / f"{fbgn}_run.log", log_text(result)),
+    }
+
+
+def write_batch_summary(entries: list[dict[str, str]], out_dir: Path) -> Path:
+    """Write ``batch_summary.tsv`` with columns query, status, fbgn, symbol, rows, message.
+
+    A key missing from an entry is written as an empty string.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lines = ["\t".join(BATCH_COLUMNS)]
+    for entry in entries:
+        lines.append("\t".join(_cell(entry.get(column, "")) for column in BATCH_COLUMNS))
+    return _write(out_dir / "batch_summary.tsv", "".join(line + "\n" for line in lines))

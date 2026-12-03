@@ -8,9 +8,9 @@ wingman: a Python tool that takes a *D. melanogaster* gene symbol, fetches ortho
 
 ## Status
 
-Phase 0 is complete (findings in `PHASE0.md`). In place: `wingman.http` (limiter, retries, SQLite cache, offline mode), `wingman.endpoints` (one function per remote endpoint; owns URLs and cache keys), `wingman.species`, `wingman.reference`, `wingman.config`, the recorded offline cache in `tests/fixtures/http/`, and `requirements.lock`. No pipeline stage exists yet. The next step is Phase 1 in `SPEC.md` section 8, on a new `phase-1-…` branch. `TODO.md` holds open items outside the phase plan. All decisions in section 9 are settled.
+Phases 0 and 1 are complete (Phase 0 findings in `PHASE0.md`). The fetch pipeline works end to end offline: `resolve`, `orthologs`, `idmap`, `transcripts`, `cds`, `qc`, `writers`, `pipeline.run_pipeline`, and the `wingman` CLI with batch mode; `models.py` is the contract between stages. Also in place: `wingman.http` (limiter, retries, SQLite cache, offline mode), `wingman.endpoints` (one function per remote endpoint; owns URLs and cache keys), `wingman.species`, `wingman.reference`, `wingman.config`, the recorded offline cache in `tests/fixtures/http/`, and `requirements.lock`. The next step is Phase 2 (alignment) in `SPEC.md` section 8, on a new `phase-2-…` branch once `phase-1-pipeline` is merged. `TODO.md` holds open items outside the phase plan. All decisions in section 9 are settled.
 
-The project is named **wingman**. The package will live at `src/wingman/`. The logo SVGs are tracked in `assets/`; `python scripts/generate_logo.py` regenerates them (deterministic output).
+The project is named **wingman**. The package lives at `src/wingman/`. The logo SVGs are tracked in `assets/`; `python scripts/generate_logo.py` regenerates them (deterministic output).
 
 ## Environment
 
@@ -23,13 +23,22 @@ Reference files (FlyBase symbol tables) are not in the repository. Download them
 
 ```
 python scripts/download_reference.py              # add --orthology for the Alliance bulk file, --update for a newer release
-pytest                                            # offline; passes today
+pytest                                            # offline; whole-pipeline tests need the tables above (release fb_2026_03)
 ```
 
-Planned commands, valid once the phases that create them are done:
+Working now (`wingman` is on the PATH once the env is active):
 
 ```
-pytest                       # will also use tests/fixtures/http as the offline cache
+wingman Cdk1 --out out/                              # live; add --offline to use only the cache
+wingman --batch queries.txt --out out/
+wingman --batch queries.txt --orthologs file --out out/   # ortholog list from the bulk file (download_reference.py --orthology)
+WINGMAN_CACHE_DIR=tests/fixtures/http wingman Cdk1 --offline --flybase-release fb_2026_03 --out data/run
+python scripts/record_fixtures.py                    # live; re-record after changing any request
+```
+
+Planned, valid once the phases that create them are done:
+
+```
 pytest -m live               # live API contract tests, on demand only
 wingman Cdk1 --align msa --html --out out/
 streamlit run app/streamlit_app.py
@@ -63,7 +72,11 @@ streamlit run app/streamlit_app.py
 - Remote calls go through `wingman.endpoints`; do not build URLs or cache keys in stage code. After adding or changing a request, re-record with `python scripts/record_fixtures.py` (live, about 4 minutes from empty).
 - Ensembl proteins show `M` for an alternative start codon (`GTG`, `ATT`); compare translations from residue 2. Worm mitochondrial seq region is `MtDNA`.
 - NCBI `elink` returns UIDs (use `esummary` for the accession); `efetch` reports a bad ID as `Error:` text in a 200.
-- Symbol matching is case-sensitive: `Dl` ≠ `dl`, `h` ≠ `H`.
+- Symbol matching is case-sensitive: `Dl` ≠ `dl`, `h` ≠ `H`. `Dl` and `h` are each a synonym of two genes and must stay ambiguous. A current symbol beats a secondary annotation ID.
+- The Alliance bulk orthology file: its `md5Sum` is of the decompressed content; it is stringent-only and can lag the site. `--orthologs file` uses it for stage 2 only; it does not make a run offline.
+- Read the manifest with `writers.read_manifest`, never pandas `comment="#"`.
+- Ensembl does not N-pad incomplete CDSs and the lookup record has no partial-CDS flag; do not rely on either.
+- Offline, an unknown symbol is a `CacheMiss` (the Alliance search fallback cannot run), not `UnresolvedSymbol`.
 - Ensembl `/xrefs/symbol`: keep the prefix for HGNC and MGI, strip it for RGD, ZFIN, WB, SGD, Xenbase. `POST /sequence/id` takes at most 50 IDs.
 - Genetic code is per sequence (mitochondrial tables 2, 3, 5). Never hard-code table 1.
 - Aligner input is the 20 residues plus `X`; never pass `-`, `U`, or an empty sequence to pyfamsa.
