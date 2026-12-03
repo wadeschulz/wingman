@@ -5,7 +5,6 @@ Open items outside the phase plan in `SPEC.md` section 8.
 ## Logos
 
 - [ ] Upload `assets/social-preview.png` in the GitHub repository settings (manual step).
-- [ ] Phase 4: wire the logos into the app as described in `SPEC.md` section 5 (Branding).
 
 ## Pipeline gaps left by Phase 1
 
@@ -24,10 +23,18 @@ Open items outside the phase plan in `SPEC.md` section 8.
 
 ## Viewer checks left by Phase 3
 
-- [ ] Manual checklist items that need a person at a browser, on `wingman Cdk1 --align msa --html`: hovering a codon shows its tooltip; hovering a `QC` badge lists the flags; printing the page keeps blocks whole. In the app (Phase 4): the name column stays put while the scroll layout scrolls sideways, and the light panel reads well on a dark page.
+- [ ] Manual checklist items that need a person at a browser, on `wingman Cdk1 --align msa --html`: hovering a codon shows its tooltip; hovering a `QC` badge lists the flags; printing the page keeps blocks whole. In the app: the light panel reads well on a dark page. (The name column staying put while scrolling was confirmed in Phase 4.)
 - [ ] HTML size: about 170 bytes per codon cell, so the 50,000-cell scroll limit is about 8.5 MB sent to the browser on every display change. If the app feels slow, shorten the per-cell tooltip or lower the limit.
 - [ ] The CLI `--html` page always uses the default display options (wrapped, Clustal-like colours, all residues); the other options are reachable from the library and, later, the app.
 - [ ] The EMBOSS needle comparison was run by hand (identical alignments); it is not automated because EMBOSS is not a dependency.
+
+## App gaps left by Phase 4
+
+- [ ] The app has only been run offline on the recorded cache. Do one live run from the browser (`streamlit run app/streamlit_app.py`, any gene) and watch the progress messages.
+- [ ] No refresh control: the app cannot ignore the cache the way `--refresh` does, and it cannot use the bulk orthology file (`--orthologs file`) or leave out the fly reference.
+- [ ] The logo in the sidebar is small at Streamlit's default size; try `st.logo(size="large")`.
+- [ ] A candidate picked for an ambiguous query replaces the typed text with its FBgn; the original text is not kept.
+- [ ] The Alignment tab has no sub-tabs yet; they come with the optional views (Phases 5–7).
 
 ## Deferred
 

@@ -8,7 +8,7 @@ wingman: a Python tool that takes a *D. melanogaster* gene symbol, fetches ortho
 
 ## Status
 
-Phases 0, 1, 2, and 3 are complete (Phase 0 findings in `PHASE0.md`). The fetch pipeline works end to end offline: `resolve`, `orthologs`, `idmap`, `transcripts`, `cds`, `qc`, `writers`, `pipeline.run_pipeline`, and the `wingman` CLI with batch mode; `models.py` is the contract between stages. Also in place: `wingman.http` (limiter, retries, SQLite cache, offline mode), `wingman.endpoints` (one function per remote endpoint; owns URLs and cache keys), `wingman.species`, `wingman.reference`, `wingman.config`, the recorded offline cache in `tests/fixtures/http/`, and `requirements.lock`. Alignment (Phase 2) is in `wingman.align`: `align(records, mode, params, pair=)` returns a `CodonAlignment` for `msa` (pyfamsa) or `pairwise` (Biopython), with column and pairwise statistics; `writers.write_alignment` and the CLI `--align` / `--pair` flags write the aligned FASTA files. The codon viewer (Phase 3) is in `wingman.viewer`: `render(alignment, RenderOptions)` returns an HTML fragment with inline CSS and no JavaScript, `render_document` a standalone page; `writers.write_alignment_html` and the CLI `--html` flag write it. The next step is Phase 4 (Streamlit app) in `SPEC.md` section 8, on a new `phase-4-…` branch once `phase-3-viewer` is merged. `TODO.md` holds open items outside the phase plan. All decisions in section 9 are settled.
+Phases 0–4 are complete (Phase 0 findings in `PHASE0.md`). The fetch pipeline works end to end offline: `resolve`, `orthologs`, `idmap`, `transcripts`, `cds`, `qc`, `writers`, `pipeline.run_pipeline`, and the `wingman` CLI with batch mode; `models.py` is the contract between stages. Also in place: `wingman.http` (limiter, retries, SQLite cache, offline mode), `wingman.endpoints` (one function per remote endpoint; owns URLs and cache keys), `wingman.species`, `wingman.reference`, `wingman.config`, the recorded offline cache in `tests/fixtures/http/`, and `requirements.lock`. Alignment (Phase 2) is in `wingman.align`: `align(records, mode, params, pair=)` returns a `CodonAlignment` for `msa` (pyfamsa) or `pairwise` (Biopython), with column and pairwise statistics; `writers.write_alignment` and the CLI `--align` / `--pair` flags write the aligned FASTA files. The codon viewer (Phase 3) is in `wingman.viewer`: `render(alignment, RenderOptions)` returns an HTML fragment with inline CSS and no JavaScript, `render_document` a standalone page; `writers.write_alignment_html` and the CLI `--html` flag write it. The Streamlit app (Phase 4) is `app/streamlit_app.py`, with its Streamlit-free helpers in `wingman.summary` and its settings in `wingman.config.app_settings()` (`WINGMAN_OFFLINE`, `WINGMAN_REFERENCE_DIR`, `WINGMAN_FLYBASE_RELEASE`). Phases 5–7 are optional; the next required step is Phase 8 (polish) in `SPEC.md` section 8, on a new branch once `phase-4-app` is merged. `TODO.md` holds open items outside the phase plan. All decisions in section 9 are settled.
 
 The project is named **wingman**. The package lives at `src/wingman/`. The logo SVGs are tracked in `assets/`; `python scripts/generate_logo.py` regenerates them (deterministic output).
 
@@ -36,13 +36,13 @@ wingman Cdk1 --align pairwise --pair Dmel_FBtr0080051 Hsap_ENST00000395284 --out
 wingman --batch queries.txt --orthologs file --out out/   # ortholog list from the bulk file (download_reference.py --orthology)
 WINGMAN_CACHE_DIR=tests/fixtures/http wingman Cdk1 --offline --flybase-release fb_2026_03 --out data/run
 python scripts/record_fixtures.py                    # live; re-record after changing any request
+streamlit run app/streamlit_app.py                   # the app; WINGMAN_OFFLINE=1 to use only the cache
 ```
 
 Planned, valid once the phases that create them are done:
 
 ```
 pytest -m live               # live API contract tests, on demand only
-streamlit run app/streamlit_app.py
 ```
 
 ## Layout
@@ -86,5 +86,8 @@ streamlit run app/streamlit_app.py
 - `align()` leaves out records with no complete codon and same-gene transcripts with an identical CDS; they are listed in `CodonAlignment.excluded`. Degap aligned codons cell-wise (`---`), never character-wise.
 - Viewer HTML: every class is prefixed `wm-`, every interpolated value goes through `html.escape`, no JavaScript and no external URLs. Tests parse the HTML back into codons (`tests/test_viewer.py`); keep `data-seq`, `data-start`, `data-end`, `wm-c`, `wm-n`, `wm-a` stable.
 - Headless Firefox here cannot read or write under `/tmp`; screenshot files inside the repository's `data/`.
+- Streamlit widget values are lost when a widget is not drawn (closed lazy tab) or is redrawn disabled; the app re-assigns every key in `DEFAULTS` through `st.session_state` at the top of each run. Add new widget keys to `DEFAULTS`.
+- `AppTest`: open a tab with `app.session_state["tab"] = "Alignment"`; select rows with `app.session_state[f"rows_{run_id}"] = {"selection": {"rows": [...]}}`; read the codon view from `app.get("html")[0].proto.body`.
+- A real-browser check without Selenium: `geckodriver` is installed and speaks WebDriver over HTTP.
 - Streamlit: `st.html` for the codon view, `st.iframe` for anything with JavaScript. `st.components.v1.html` is deprecated.
 - The project is GPL-3.0-or-later (as is `pyfamsa`). Any vendored or added dependency must be GPL-compatible.

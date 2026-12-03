@@ -1,0 +1,426 @@
+"""The wingman Streamlit app. A thin front end: all logic is in the package.
+
+Run with ``streamlit run app/streamlit_app.py``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import streamlit as st
+
+from wingman import summary
+from wingman.align import CodonAlignment, align, alignment_key
+from wingman.config import app_settings, load_env
+from wingman.http import HttpError
+from wingman.models import (
+    AmbiguousSymbol,
+    CdsRecord,
+    PipelineOptions,
+    PipelineResult,
+    ResolveError,
+)
+from wingman.pipeline import run_pipeline
+from wingman.reference import ReferenceMissing
+from wingman.species import BY_TOKEN, ORTHOLOG_SPECIES
+from wingman.viewer import RenderOptions, colors, render, render_document
+from wingman.viewer.render import WINDOW_WIDTH, choose_layout
+from wingman.writers import (
+    alignment_stem,
+    codon_aligned_text,
+    fasta_text,
+    log_text,
+    manifest_text,
+    protein_aligned_text,
+)
+
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+TOKENS = [species.token for species in ORTHOLOG_SPECIES]
+TABS = ("Orthologs", "Alignment", "Downloads", "Run info")
+STAGES = {
+    "resolve": "Resolving the query",
+    "orthologs": "Finding orthologs",
+    "idmap": "Mapping genes to sequence sources",
+    "transcripts": "Choosing transcripts",
+    "cds": "Fetching coding sequences",
+}
+MODES = {"msa": "Multiple (all selected)", "pairwise": "Pairwise (two sequences)"}
+LAYOUTS = {"auto": "Automatic", "scroll": "Scroll", "wrapped": "Wrapped",
+           "windowed": "Windowed"}
+ROWS_SHOWN = {"both": "Nucleotides and amino acids", "aa": "Amino acids only",
+              "nt": "Nucleotides only"}
+COMPARE = {"all": "All residues", "differences": "Differences from the reference"}
+LEVELS = {"aa": "Amino acid", "codon": "Codon"}
+SCHEMES = {"clustal": "Clustal-like", "hydrophobicity": "Hydrophobicity",
+           "colorblind": "Colour-blind safe", "none": "None"}
+DEFAULTS = {
+    "query": "", "species": TOKENS, "stringency": "stringent", "best_only": False,
+    "all_transcripts": False, "running": False, "pending": None, "result": None,
+    "error": None, "run_id": 0, "selected": (),
+    "mode": "msa", "layout": "auto", "rows_shown": "both", "compare": "all", "level": "aa",
+    "scheme": "clustal", "nucleotide_colours": False, "highlight": False, "threshold": 80,
+    "window_start": 1, "window_width": WINDOW_WIDTH,
+}
+
+
+# ------------------------------------------------------------------------------- run
+
+
+def start_run(query: str | None = None) -> None:
+    """Button callback: queue a run with the sidebar's current values."""
+    state = st.session_state
+    if query is not None:
+        state.query = query
+    text = state.query.strip()
+    if not text:
+        state.error = {"kind": "input", "message": "Enter a gene symbol, annotation ID, "
+                                                    "or FBgn."}
+        return
+    if not state.species:
+        state.error = {"kind": "input", "message": "Choose at least one species."}
+        return
+    state.error = None
+    state.pending = {
+        "query": text, "species": tuple(state.species), "stringency": state.stringency,
+        "best_only": state.best_only, "all_transcripts": state.all_transcripts,
+    }
+    state.running = True
+
+
+def execute_run() -> None:
+    """Run the queued query, store the result or the error, and rerun the script."""
+    state = st.session_state
+    pending = state.pending
+    settings = app_settings()
+    options = PipelineOptions(
+        species=tuple(BY_TOKEN[token] for token in pending["species"]),
+        stringency=pending["stringency"], best_only=pending["best_only"],
+        all_transcripts=pending["all_transcripts"], offline=settings.offline,
+        reference_dir=settings.reference_dir, flybase_release=settings.flybase_release,
+    )
+    result, error = None, None
+    with st.status(f"Running {pending['query']}", expanded=True) as status:
+        def progress(stage: str, done: int, total: int) -> None:
+            label = STAGES.get(stage, stage)
+            status.update(label=f"{label} ({done}/{total})")
+            if done >= total:
+                status.write(f"{label}: done")
+
+        try:
+            result = run_pipeline(pending["query"], options, progress)
+            status.update(label="Finished", state="complete")
+        except AmbiguousSymbol as e:
+            error = {"kind": "ambiguous", "message": str(e),
+                     "candidates": [(c.fbgn, c.symbol, c.matched_by, c.matched_text)
+                                    for c in e.candidates]}
+        except ResolveError as e:
+            error = {"kind": "unresolved", "message": str(e)}
+        except ReferenceMissing as e:
+            error = {"kind": "reference", "message": str(e)}
+        except (HttpError, ValueError) as e:
+            error = {"kind": "failed", "message": f"{pending['query']}: {e}"}
+    state.result, state.error = result, error
+    state.running, state.pending = False, None
+    state.run_id += 1
+    state.selected = ()
+    st.rerun()
+
+
+# --------------------------------------------------------------------------- sidebar
+
+
+def species_label(token: str) -> str:
+    binomial = BY_TOKEN[token].ensembl_name.replace("_", " ").capitalize()
+    return f"{token} ({binomial})"
+
+
+def sidebar() -> None:
+    busy = st.session_state.running
+    settings = app_settings()
+    with st.sidebar:
+        st.text_input("Gene", key="query", disabled=busy,
+                      placeholder="Cdk1, CG5363, or FBgn0004106",
+                      help="A D. melanogaster gene symbol, annotation ID, or FBgn. "
+                           "Symbols are case-sensitive.")
+        st.multiselect("Species", TOKENS, key="species", disabled=busy,
+                       format_func=species_label)
+        st.radio("Orthology filter", ["stringent", "all"], key="stringency", horizontal=True,
+                 disabled=busy, help="The Alliance's stringent set, or every predicted "
+                                     "ortholog.")
+        st.checkbox("Best-scoring orthologs only", key="best_only", disabled=busy)
+        st.checkbox("All protein-coding transcripts", key="all_transcripts", disabled=busy,
+                    help="Every protein-coding transcript of each gene instead of the "
+                         "canonical one.")
+        st.button("Run", type="primary", key="run", on_click=start_run, disabled=busy,
+                  width="stretch")
+        if settings.offline:
+            st.caption("Offline: only cached responses are used.")
+
+
+# ---------------------------------------------------------------------------- errors
+
+
+def show_error(error: dict) -> None:
+    kind = error["kind"]
+    if kind == "ambiguous":
+        st.warning("That name fits more than one gene. Choose the one you mean.")
+        for fbgn, symbol, matched_by, matched_text in error["candidates"]:
+            st.button(f"{symbol} ({fbgn})", key=f"pick_{fbgn}", on_click=start_run,
+                      args=(fbgn,), disabled=st.session_state.running,
+                      help=f"Matched by {matched_by.replace('_', ' ')}: {matched_text}")
+    elif kind == "input":
+        st.info(error["message"])
+    elif kind == "unresolved":
+        st.error(f"{error['message']}. Check the spelling and the capitalisation, or use "
+                 "the FBgn.")
+    else:
+        st.error(error["message"])
+
+
+# ------------------------------------------------------------------------- alignment
+
+
+@st.cache_data(show_spinner="Aligning", max_entries=64)
+def cached_align(key: str, _records: list[CdsRecord], mode: str,
+                 pair: tuple[str, str] | None) -> CodonAlignment:
+    """``align()`` cached on ``alignment_key``; ``key`` covers records, mode and pair."""
+    return align(_records, mode, pair=pair)
+
+
+def selection() -> list[CdsRecord]:
+    result: PipelineResult = st.session_state.result
+    by_id = {record.seq_id: record for record in result.records}
+    return [by_id[seq_id] for seq_id in st.session_state.selected if seq_id in by_id]
+
+
+def label(record: CdsRecord) -> str:
+    return f"{record.species.token} {record.mapping.symbol} ({record.seq_id})"
+
+
+def current_pair(records: list[CdsRecord]) -> tuple[str, str] | None:
+    """The pair chosen for pairwise mode, or the default: the reference and the next row."""
+    state = st.session_state
+    ids = [record.seq_id for record in records]
+    first = next((r.seq_id for r in records if r.role == "query"), ids[0])
+    if state.get("pair_a") not in ids:
+        state.pair_a = first
+    if state.get("pair_b") not in ids or state.pair_b == state.pair_a:
+        state.pair_b = next(seq_id for seq_id in ids if seq_id != state.pair_a)
+    return (state.pair_a, state.pair_b)
+
+
+def current_alignment(records: list[CdsRecord]) -> CodonAlignment | None:
+    """The alignment for the current selection, mode and pair; None below two rows."""
+    if len(records) < 2:
+        return None
+    mode = st.session_state.mode
+    pair = current_pair(records) if mode == "pairwise" else None
+    return cached_align(alignment_key(records, mode, pair=pair), records, mode, pair)
+
+
+def render_options(*, export: bool = False) -> RenderOptions:
+    state = st.session_state
+    return RenderOptions(
+        layout="wrapped" if export else None if state.layout == "auto" else state.layout,
+        rows_shown=state.rows_shown, compare=state.compare, difference_level=state.level,
+        scheme=state.scheme, nucleotide_colours=state.nucleotide_colours,
+        identity_threshold=state.threshold / 100 if state.highlight else None,
+        window_start=int(state.window_start), window_width=int(state.window_width),
+        header=export, notes=export,
+    )
+
+
+@st.fragment
+def alignment_tab() -> None:
+    state = st.session_state
+    records = selection()
+    if len(records) < 2:
+        st.info("Select at least two sequences on the Orthologs tab to align them.")
+        return
+    by_id = {record.seq_id: record for record in records}
+    ids = list(by_id)
+
+    st.segmented_control("Alignment", list(MODES), key="mode", required=True,
+                         format_func=MODES.get)
+    if state.mode == "pairwise":
+        current_pair(records)
+        left, right = st.columns(2)
+        left.selectbox("Sequence A (reference)", ids, key="pair_a",
+                       format_func=lambda seq_id: label(by_id[seq_id]))
+        right.selectbox("Sequence B", [seq_id for seq_id in ids if seq_id != state.pair_a],
+                        key="pair_b", format_func=lambda seq_id: label(by_id[seq_id]))
+    alignment = current_alignment(records)
+
+    st.caption(f"{len(alignment.rows)} sequences, {alignment.n_columns} codon columns. "
+               f"{alignment.aligner}.")
+    stats = alignment.pairwise
+    if stats is not None:
+        cells = st.columns(5)
+        cells[0].metric("Identity", f"{stats.identity_pct:.1f}%",
+                        help=f"{stats.identical} of {stats.length} columns. Over the "
+                             f"{stats.aligned} aligned columns: "
+                             f"{stats.identity_aligned_pct:.1f}%.")
+        cells[1].metric("Similarity", f"{stats.similarity_pct:.1f}%",
+                        help="Columns with a positive BLOSUM62 score, identities included.")
+        cells[2].metric("Gaps", f"{stats.gaps}", help=f"In {stats.gap_openings} openings.")
+        cells[3].metric("Score", f"{stats.score:g}")
+        cells[4].metric("Coverage A / B", f"{stats.coverage_a:.0%} / {stats.coverage_b:.0%}",
+                        help="Share of each sequence that is aligned to the other.")
+    for warning in alignment.warnings:
+        st.warning(warning)
+    for seq_id, reason in alignment.excluded:
+        st.caption(f"Not aligned: {seq_id} ({reason.replace('_', ' ')})")
+
+    with st.expander("Display", expanded=True):
+        top = st.columns(4)
+        top[0].selectbox("Layout", list(LAYOUTS), key="layout", format_func=LAYOUTS.get)
+        top[1].selectbox("Rows", list(ROWS_SHOWN), key="rows_shown",
+                         format_func=ROWS_SHOWN.get)
+        top[2].selectbox("Compare", list(COMPARE), key="compare", format_func=COMPARE.get)
+        top[3].selectbox("Difference level", list(LEVELS), key="level",
+                         format_func=LEVELS.get, disabled=state.compare != "differences")
+        bottom = st.columns(4)
+        bottom[0].selectbox("Amino-acid colours", list(colors.SCHEMES), key="scheme",
+                            format_func=SCHEMES.get)
+        bottom[1].toggle("Nucleotide colours", key="nucleotide_colours")
+        bottom[2].toggle("Highlight conserved columns", key="highlight")
+        bottom[3].slider("Identity at least (%)", 50, 100, key="threshold", step=5,
+                         disabled=not state.highlight)
+        options = render_options()
+        if choose_layout(alignment, options) == "windowed":
+            window = st.columns(4)
+            window[0].number_input("First codon column", 1, max(alignment.n_columns, 1),
+                                   key="window_start")
+            window[1].number_input("Columns shown", 10, 1000, key="window_width", step=10)
+            options = render_options()
+    st.html(render(alignment, options))
+    st.caption("Greyed columns are unreliable. Hover over a codon for its details. Large "
+               "insertions or deletions between species can be isoform differences.")
+
+
+# ------------------------------------------------------------------------------ tabs
+
+
+def orthologs_tab(result: PipelineResult) -> None:
+    frame = summary.manifest_frame(result)
+    event = st.dataframe(
+        frame, key=f"rows_{st.session_state.run_id}", hide_index=True,
+        on_select="rerun", selection_mode="multi-row", placeholder="",
+        selection_default={"selection": {"rows": summary.default_selection(result)}},
+    )
+    records = summary.selected_records(result, event.selection.rows)
+    st.session_state.selected = tuple(record.seq_id for record in records)
+    with_cds = len(result.records)
+    st.caption(f"{len(records)} of {with_cds} sequences selected for the alignment. Tick or "
+               "untick rows to change the selection; rows without a CDS cannot be aligned.")
+    if len(records) < 2:
+        st.info("Select at least two sequences to align them.")
+
+
+def downloads_tab(result: PipelineResult) -> None:
+    fbgn = result.fbgn
+    st.download_button("CDS FASTA", lambda: fasta_text(result), key="dl_fasta",
+                       file_name=f"{fbgn}_ortholog_cds.fasta", mime="text/plain",
+                       on_click="ignore")
+    st.download_button("Manifest (TSV)", lambda: manifest_text(result), key="dl_manifest",
+                       file_name=f"{fbgn}_manifest.tsv", mime="text/tab-separated-values",
+                       on_click="ignore")
+    st.download_button("Run log", lambda: log_text(result), key="dl_log",
+                       file_name=f"{fbgn}_run.log", mime="text/plain", on_click="ignore")
+    alignment = current_alignment(selection())
+    if alignment is None or len(alignment.rows) < 2:
+        st.info("Select at least two sequences on the Orthologs tab to download an "
+                "alignment.")
+        return
+    stem = alignment_stem(alignment, fbgn)
+    kind = "multiple" if alignment.mode == "msa" else "pairwise"
+    options = render_options(export=True)
+    title = f"{result.resolved.symbol} ({fbgn}): {kind} codon alignment"
+    st.caption(f"The alignment as shown on the Alignment tab: {kind}, "
+               f"{len(alignment.rows)} sequences.")
+    st.download_button("Aligned proteins (FASTA)", lambda: protein_aligned_text(alignment),
+                       key="dl_protein", file_name=f"{stem}_protein_aligned.fasta",
+                       mime="text/plain", on_click="ignore")
+    st.download_button("Aligned codons (FASTA)", lambda: codon_aligned_text(alignment),
+                       key="dl_codon", file_name=f"{stem}_codon_aligned.fasta",
+                       mime="text/plain", on_click="ignore")
+    st.download_button("Alignment (standalone HTML)",
+                       lambda: render_document(alignment, options, title), key="dl_html",
+                       file_name=f"{stem}_alignment.html", mime="text/html",
+                       on_click="ignore")
+
+
+def run_info_tab(result: PipelineResult) -> None:
+    meta = result.metadata
+    st.markdown("**Data releases**")
+    st.table({
+        "Source": ["wingman", "Alliance", "Ensembl", "Ensembl Genomes", "FlyBase",
+                   "Retrieved"],
+        "Version": [meta.tool_version, meta.alliance_release, meta.ensembl_release,
+                    meta.ensembl_genomes_release, meta.flybase_release, meta.retrieved],
+    })
+    st.markdown("**Parameters**")
+    st.table({"Parameter": list(meta.parameters), "Value": list(meta.parameters.values())})
+    st.markdown("**QC flags**")
+    flags = summary.qc_summary(result.records)
+    if flags.empty:
+        st.caption("No sequence has a QC flag.")
+    else:
+        st.dataframe(flags, hide_index=True, key="qc_flags")
+    with st.expander("Run log"):
+        st.code("\n".join(result.log), language=None)
+
+
+def show_result(result: PipelineResult) -> None:
+    count = summary.counts(result)
+    st.subheader(f"{result.resolved.symbol} ({result.fbgn})")
+    st.caption(f"{count['orthologs']} ortholog rows, {count['with_cds']} sequences with a "
+               f"CDS, {count['failed']} failed, {count['skipped']} skipped.")
+    for level, text in summary.notices(result):
+        (st.warning if level == summary.WARNING else st.info)(text)
+    tabs = st.tabs(list(TABS), key="tab", on_change="rerun")
+    with tabs[0]:  # always drawn: the other tabs read its row selection
+        orthologs_tab(result)
+    with tabs[1]:
+        if tabs[1].open:
+            alignment_tab()
+    with tabs[2]:
+        if tabs[2].open:
+            downloads_tab(result)
+    with tabs[3]:
+        if tabs[3].open:
+            run_info_tab(result)
+
+
+# ------------------------------------------------------------------------------ main
+
+
+def main() -> None:
+    load_env()
+    st.set_page_config(page_title="wingman", page_icon=str(ASSETS / "logo-icon.svg"),
+                       layout="wide")
+    st.logo(str(ASSETS / "logo-lockup.svg"),
+            icon_image=str(ASSETS / "logo-icon-transparent.svg"))
+    # Assign every key on every run. Streamlit drops a widget's value when the widget
+    # is not drawn (a closed tab) or is redrawn disabled (during a run); a value that
+    # was assigned through session state survives both.
+    for key, value in DEFAULTS.items():
+        st.session_state[key] = st.session_state.get(key, value)
+    for key in ("pair_a", "pair_b"):
+        if key in st.session_state:
+            st.session_state[key] = st.session_state[key]
+    sidebar()
+    state = st.session_state
+    if state.running:
+        execute_run()
+    if state.error is not None:
+        show_error(state.error)
+    if state.result is not None:
+        show_result(state.result)
+    elif state.error is None:
+        st.markdown(
+            "Enter a *Drosophila melanogaster* gene in the sidebar and press **Run** to "
+            "fetch its orthologs' coding sequences and view a codon-aware alignment.")
+
+
+main()

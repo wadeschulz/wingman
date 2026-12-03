@@ -104,6 +104,8 @@ def test_round_trip_through_the_html(layout, query, mode):
     options = RenderOptions(layout=layout, window_start=1, window_width=alignment.n_columns)
     parsed = Parsed(render(alignment, options))
     assert parsed.view["data-layout"] == layout and parsed.scripts == 0
+    # The layout class must not be the scroll container's class.
+    assert parsed.view["class"].split() == ["wm-view", f"wm-layout-{layout}"]
     for row in alignment.rows:
         assert parsed.sequence(row.seq_id, "nt") == row.codons_aligned
         assert parsed.sequence(row.seq_id, "aa") == row.protein_aligned
