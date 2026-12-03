@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from wingman import __version__
+from wingman.align import align
 from wingman.config import load_env
 from wingman.http import Client, HttpError
 from wingman.models import (
@@ -20,7 +21,7 @@ from wingman.models import (
 from wingman.pipeline import run_pipeline
 from wingman.reference import ReferenceMissing
 from wingman.species import BY_TOKEN, ORTHOLOG_SPECIES
-from wingman.writers import write_batch_summary, write_outputs
+from wingman.writers import write_alignment, write_batch_summary, write_outputs
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE = 0, 1, 2
 
@@ -49,6 +50,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="every protein-coding transcript, not just the selected one")
     parser.add_argument("--no-reference", action="store_true",
                         help="do not fetch the D. melanogaster CDS")
+    parser.add_argument("--align", choices=["none", "msa", "pairwise"], default="none",
+                        help="also write a codon-aware alignment: msa aligns every sequence, "
+                             "pairwise aligns two (default: none)")
+    parser.add_argument("--pair", nargs=2, metavar=("SEQID_A", "SEQID_B"),
+                        help="the two sequences for --align pairwise, by seq_id "
+                             "(default: the fly sequence and the first ortholog)")
     parser.add_argument("--out", type=Path, default=Path("."), metavar="DIR",
                         help="output directory (default: current directory)")
     parser.add_argument("--reference-dir", type=Path, metavar="DIR",
@@ -85,8 +92,34 @@ def _summary(result: PipelineResult) -> str:
             f"{len(result.rows)} rows, {ok} with a CDS")
 
 
+def write_aligned(result: PipelineResult, mode: str, pair: tuple[str, str] | None,
+                  out: Path) -> None:
+    """Align ``result.records`` and write the aligned FASTA files.
+
+    Raises ``ValueError`` for a pair that is not among the alignable records.
+    """
+    alignment = align(result.records, mode, pair=pair)
+    for seq_id, reason in alignment.excluded:
+        print(f"  not aligned: {seq_id} ({reason})")
+    if len(alignment.rows) < 2:
+        print(f"  no alignment: {len(alignment.rows)} alignable sequence(s)")
+        return
+    for path in write_alignment(alignment, result.fbgn, out).values():
+        print(f"  {path}")
+    print(f"  {alignment.mode}: {len(alignment.rows)} sequences, {alignment.n_columns} codon "
+          f"columns; {alignment.aligner}")
+    stats = alignment.pairwise
+    if stats is not None:
+        print(f"  identity {stats.identity_pct:.1f}% ({stats.identical}/{stats.length}), "
+              f"similarity {stats.similarity_pct:.1f}%, gaps {stats.gaps}, "
+              f"score {stats.score:g}")
+    for warning in alignment.warnings:
+        print(f"  warning: {warning}", file=sys.stderr)
+
+
 def run_one(query: str, options: PipelineOptions, client: Client, out: Path,
-            verbose: bool) -> dict[str, str]:
+            verbose: bool, mode: str = "none",
+            pair: tuple[str, str] | None = None) -> dict[str, str]:
     """Run one query and write its files. Returns a batch-summary entry; never raises
     for a problem with the query itself."""
     def progress(stage: str, done: int, total: int) -> None:
@@ -110,6 +143,13 @@ def run_one(query: str, options: PipelineOptions, client: Client, out: Path,
     print(_summary(result))
     for path in paths.values():
         print(f"  {path}")
+    if mode != "none":
+        try:
+            write_aligned(result, mode, pair, out)
+        except ValueError as e:
+            print(f"error: {query}: {e}", file=sys.stderr)
+            return entry | {"fbgn": result.fbgn, "symbol": result.resolved.symbol,
+                            "rows": str(len(result.rows)), "message": f"alignment: {e}"}
     return entry | {"status": "ok", "fbgn": result.fbgn, "symbol": result.resolved.symbol,
                     "rows": str(len(result.rows))}
 
@@ -121,6 +161,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("give exactly one of QUERY or --batch FILE")
     if args.offline and args.refresh:
         parser.error("--offline and --refresh cannot be combined")
+    if args.pair is not None and args.align != "pairwise":
+        parser.error("--pair needs --align pairwise")
     if args.orthologs == "file" and args.stringency != "stringent":
         parser.error("--orthologs file holds the stringent set only; "
                      "--stringency all needs --orthologs api")
@@ -144,7 +186,9 @@ def main(argv: list[str] | None = None) -> int:
     queries = [args.query] if args.batch is None else read_batch(args.batch)
     try:
         with Client(args.cache_dir, offline=args.offline, refresh=args.refresh) as client:
-            entries = [run_one(q, options, client, args.out, args.verbose) for q in queries]
+            pair = tuple(args.pair) if args.pair else None
+            entries = [run_one(q, options, client, args.out, args.verbose, args.align, pair)
+                       for q in queries]
     except ReferenceMissing as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_FAILED

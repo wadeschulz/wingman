@@ -202,6 +202,7 @@ class CdsRecord:
     source_protein: str | None  # as given by the source, for the translation check
     retrieved: str  # ISO date
     duplicate_of: str | None = None  # seq_id of an identical CDS of the same gene
+    ortholog: Ortholog | None = None  # orthology evidence; None for the query row
 
     @property
     def species(self) -> Species:

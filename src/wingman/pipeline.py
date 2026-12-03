@@ -6,6 +6,7 @@ entry point that works on ``PipelineResult.records``.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -135,6 +136,12 @@ def run_pipeline(
                              flybase_release=release)
         outcomes += fetch_cds(client, selections[n_reference:], flybase_release=release)
         outcomes = unique_seq_ids(outcomes)
+        evidence = {o.gene_curie: o for o in orthologs}
+        outcomes = [
+            replace(o, ortholog=evidence.get(o.mapping.gene_curie))
+            if isinstance(o, CdsRecord) and o.role == "ortholog" else o
+            for o in outcomes
+        ]
         progress("cds", n_choices, n_choices)
 
         ensembl, _, genomes = endpoints.ensembl_release(client).partition(".")

@@ -8,7 +8,7 @@ wingman: a Python tool that takes a *D. melanogaster* gene symbol, fetches ortho
 
 ## Status
 
-Phases 0 and 1 are complete (Phase 0 findings in `PHASE0.md`). The fetch pipeline works end to end offline: `resolve`, `orthologs`, `idmap`, `transcripts`, `cds`, `qc`, `writers`, `pipeline.run_pipeline`, and the `wingman` CLI with batch mode; `models.py` is the contract between stages. Also in place: `wingman.http` (limiter, retries, SQLite cache, offline mode), `wingman.endpoints` (one function per remote endpoint; owns URLs and cache keys), `wingman.species`, `wingman.reference`, `wingman.config`, the recorded offline cache in `tests/fixtures/http/`, and `requirements.lock`. The next step is Phase 2 (alignment) in `SPEC.md` section 8, on a new `phase-2-…` branch once `phase-1-pipeline` is merged. `TODO.md` holds open items outside the phase plan. All decisions in section 9 are settled.
+Phases 0, 1, and 2 are complete (Phase 0 findings in `PHASE0.md`). The fetch pipeline works end to end offline: `resolve`, `orthologs`, `idmap`, `transcripts`, `cds`, `qc`, `writers`, `pipeline.run_pipeline`, and the `wingman` CLI with batch mode; `models.py` is the contract between stages. Also in place: `wingman.http` (limiter, retries, SQLite cache, offline mode), `wingman.endpoints` (one function per remote endpoint; owns URLs and cache keys), `wingman.species`, `wingman.reference`, `wingman.config`, the recorded offline cache in `tests/fixtures/http/`, and `requirements.lock`. Alignment (Phase 2) is in `wingman.align`: `align(records, mode, params, pair=)` returns a `CodonAlignment` for `msa` (pyfamsa) or `pairwise` (Biopython), with column and pairwise statistics; `writers.write_alignment` and the CLI `--align` / `--pair` flags write the aligned FASTA files. The next step is Phase 3 (codon viewer) in `SPEC.md` section 8, on a new `phase-3-…` branch once `phase-2-alignment` is merged. `TODO.md` holds open items outside the phase plan. All decisions in section 9 are settled.
 
 The project is named **wingman**. The package lives at `src/wingman/`. The logo SVGs are tracked in `assets/`; `python scripts/generate_logo.py` regenerates them (deterministic output).
 
@@ -31,6 +31,8 @@ Working now (`wingman` is on the PATH once the env is active):
 ```
 wingman Cdk1 --out out/                              # live; add --offline to use only the cache
 wingman --batch queries.txt --out out/
+wingman Cdk1 --align msa --out out/                  # also writes the protein and codon alignments
+wingman Cdk1 --align pairwise --pair Dmel_FBtr0080051 Hsap_ENST00000395284 --out out/
 wingman --batch queries.txt --orthologs file --out out/   # ortholog list from the bulk file (download_reference.py --orthology)
 WINGMAN_CACHE_DIR=tests/fixtures/http wingman Cdk1 --offline --flybase-release fb_2026_03 --out data/run
 python scripts/record_fixtures.py                    # live; re-record after changing any request
@@ -40,7 +42,7 @@ Planned, valid once the phases that create them are done:
 
 ```
 pytest -m live               # live API contract tests, on demand only
-wingman Cdk1 --align msa --html --out out/
+wingman Cdk1 --align msa --html --out out/           # --html is Phase 3
 streamlit run app/streamlit_app.py
 ```
 
@@ -81,5 +83,7 @@ streamlit run app/streamlit_app.py
 - Genetic code is per sequence (mitochondrial tables 2, 3, 5). Never hard-code table 1.
 - Aligner input is the 20 residues plus `X`; never pass `-`, `U`, or an empty sequence to pyfamsa.
 - Biopython pairwise: scores are negative, `end_gap_score=0`, take `alignments[0]` and never call `len()` on the result.
+- Pairwise identity has two denominators: alignment length (the headline) and aligned columns (the low-identity warning, below 30%). Fly `tin` vs human NKX2-5 is 18% and 37%; pairwise and MSA agree for that pair only inside the homeodomain.
+- `align()` leaves out records with no complete codon and same-gene transcripts with an identical CDS; they are listed in `CodonAlignment.excluded`. Degap aligned codons cell-wise (`---`), never character-wise.
 - Streamlit: `st.html` for the codon view, `st.iframe` for anything with JavaScript. `st.components.v1.html` is deprecated.
 - The project is GPL-3.0-or-later (as is `pyfamsa`). Any vendored or added dependency must be GPL-compatible.

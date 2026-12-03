@@ -17,6 +17,12 @@ Open items outside the phase plan in `SPEC.md` section 8.
 - [ ] Untested against real data, mocks only: two Alliance genes mapping to one transcript (`same_transcript_as`), ortholog paging, the primary-chromosome tie-break, an unknown gene's Alliance response, the Alliance search fallback for an FBgn.
 - [ ] `--reference-dir` defaults to `./data`, which only suits running from a checkout. Decide a default location for an installed copy.
 
+## Alignment gaps left by Phase 2
+
+- [ ] The low-identity warning uses identity over aligned columns, as the spec says. With free end gaps, two unrelated proteins can overlap on a few columns and stay above 30% (fly Cdk1 vs human MT-CO1: 3 aligned columns, 33%), so nothing warns. Consider a second warning on low coverage of either sequence.
+- [ ] The EMBOSS needle comparison (`SPEC.md` section 7, independent check) is part of Phase 3's acceptance and has not been run.
+- [ ] `AlignParams` (gap scores, guide tree) can be set from the library only; the CLI always uses the defaults.
+
 ## Deferred
 
 - [ ] Rate limits: the Ensembl 15 req/s ceiling and the NCBI 10 req/s limit with a key are from documentation and untested (`SPEC.md` section 2). Revisit only if requests are rejected.

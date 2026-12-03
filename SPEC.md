@@ -1,6 +1,6 @@
 # wingman spec: Drosophila gene symbol → ortholog CDSs, codon alignment, and viewer
 
-Revision 5 (2026-12-03). Phases 0 and 1 are complete. Phase 0 findings are in `PHASE0.md`; what Phase 1 learned from the real tables and recorded responses is folded in below and marked **[data]**. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
+Revision 6 (2026-12-03). Phases 0, 1, and 2 are complete. Phase 0 findings are in `PHASE0.md`; what Phase 1 learned from the real tables and recorded responses is folded in below and marked **[data]**. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
 
 ## 1. Overview
 
@@ -226,7 +226,7 @@ wingman --batch FILE [same options]
 
 - Batch file: one query per line, `#` comments allowed. Each query gets its own output files. An unresolved or ambiguous query is recorded in `batch_summary.tsv` and the batch continues.
 - Exit codes: 0 success; 1 at least one query failed or was ambiguous; 2 usage error. A cache miss in offline mode and missing reference tables also exit 1.
-- `--align`, `--pair`, and `--html` are added in Phases 2 and 3. `--out` defaults to the current directory, `--reference-dir` to `./data`, and `--flybase-release` to the newest release present.
+- `--align` and `--pair` work; `--html` is added in Phase 3. `--pair` needs `--align pairwise` (usage error otherwise); without it the pair is the fly sequence and the first ortholog. A `--pair` ID that is not among the alignable records fails that query (exit 1) after its FASTA, manifest, and log are written. With fewer than two alignable sequences no alignment file is written and the query still succeeds. `--out` defaults to the current directory, `--reference-dir` to `./data`, and `--flybase-release` to the newest release present.
 - FASTA header fields that do not apply to the query row are written as `NA`.
 - Zero orthologs is a success: write the manifest with the query row only.
 
@@ -257,6 +257,7 @@ CDSs from different species cannot be aligned reliably at the nucleotide level, 
 - Never pass `-` or an empty sequence to an aligner. pyfamsa silently deletes `-` from input, which would corrupt back-translation **[ran]**.
 - Sort inputs by `seq_id` before aligning and re-order for display. Map results back by index, not by ID.
 - Fewer than two sequences: return without calling an aligner.
+- Left out of the alignment, each listed with a reason in `CodonAlignment.excluded`: a record with an excluding QC flag (no complete codon), and a transcript whose CDS is identical to an earlier transcript of the same gene (`duplicate_of`; only arises with `--all-transcripts`).
 
 ### Mode A: MSA with FAMSA (`pyfamsa`)
 
@@ -272,7 +273,7 @@ CDSs from different species cannot be aligned reliably at the nucleotide level, 
 - Take `alignments[0]` only. Never call `len()` on or iterate the result: the count of co-optimal alignments can overflow **[ran]**.
 - Gap placement inside repeats is arbitrary among co-optimal alignments, so an independent tool can legitimately differ there.
 - Default pair: reference versus a chosen ortholog. Any two selected sequences are allowed.
-- The pairwise alignment is optimal for that pair under BLOSUM62 and is not constrained by other sequences. For divergent pairs it can differ substantially from the MSA projection (fly–human `tin`/NKX2-5: 32% of pairwise residue pairs also appear in the MSA) **[ran]**.
+- The pairwise alignment is optimal for that pair under BLOSUM62 and is not constrained by other sequences. For divergent pairs it can differ substantially from the MSA projection (fly–human `tin`/NKX2-5: 34% of pairwise residue pairs also appear in the 14-row MSA, 30% in the 70-row one, and 100% inside the homeodomain) **[ran]**.
 
 ### Back-translation and the data model
 
@@ -284,12 +285,16 @@ CodonAlignment
   rows: list[AlignedRow]
   columns: ColumnStats                 # per-column statistics and reliability mask
   pairwise: PairwiseStats | None       # exactly two rows when set
-  params: aligner name and version, matrix, gap scores, end-gap policy, guide tree
+  params: AlignParams                  # guide tree, gap scores, end-gap policy
+  aligner: str                         # aligner name and version, matrix, and the parameters, as text
+  excluded: (seq_id, reason) pairs     # records left out, see "Aligner input"
+  warnings: list[str]                  # low identity, size guard
 
 AlignedRow
-  seq_id, label, species, gene and transcript IDs, qc_flags, is_reference
-  genetic_code, terminal_stop, leftover
+  record: CdsRecord                    # species, IDs, qc_flags, genetic_code, terminal_stop, leftover
+  is_reference: bool
   cells: list[Cell]
+  seq_id, label, protein_aligned, codons_aligned   # derived
 
 Cell
   codon: str            # "---" for a gap
@@ -299,7 +304,9 @@ Cell
   pos: int | None       # 1-based codon index in the ungapped sequence; None for a gap
 ```
 
-Cache key for `align()`: (sorted sequence checksums, mode, params). A subset MSA is recomputed; it is not the full MSA with rows dropped.
+Cache key for `align()` (`alignment_key`): sorted sequence checksums, mode, pair, params. A subset MSA is recomputed; it is not the full MSA with rows dropped.
+
+Rows keep the order of the input records. The reference is the query row, or the first row when there is none; in pairwise mode it is sequence A of the pair. `CdsRecord.ortholog` carries the stage 2 evidence (best, best-reverse, methods) so the statistics can pick one representative per species without the manifest.
 
 ### Invariants (unit tested in both modes)
 
@@ -328,12 +335,12 @@ Pairwise (`PairwiseStats`):
 - Columns where either residue is a placeholder `X`, `*`, or `U` are never identical or similar. Do not use Biopython's `counts()` directly: it scores `X`/`X` as an identity **[ran]**.
 - Gaps = gap columns, plus the number of gap openings. Score as reported.
 - The identity bar in pairwise mode is a 10-codon sliding window.
-- Show a low-identity warning when identity over aligned columns is below 30%.
+- Show a low-identity warning when identity over aligned columns is below 30%. Real orthologs rarely trip it: fly `tin` against human NKX2-5 is 37% over aligned columns (18% over the alignment length), and the lowest fly–ortholog pair in the recorded queries is 33% **[ran]**. With free end gaps, two unrelated proteins can also score above 30% over a handful of aligned columns (fly Cdk1 against human MT-CO1: 3 aligned columns, 33%), so the warning does not detect non-homology (`TODO.md`).
 
 ### Agreement test
 
-- Close pair (human versus mouse NKX2-5): at least 95% of residue pairs in the pairwise alignment are also paired in the MSA projection (measured 99%), and identity differs by less than 2 points.
-- Divergent pair (fly versus human): assert at least 90% agreement inside the annotated homeodomain only; log the figure elsewhere.
+- Close pair (human versus mouse NKX2-5): at least 95% of residue pairs in the pairwise alignment are also paired in the MSA projection (measured 98.7% against the stringent `tin` rows plus human NKX2-5, and against all 70 rows of `--stringency all`), and identity differs by less than 2 points (87.7% pairwise, 87.3% projected).
+- Divergent pair (fly versus human): assert at least 90% agreement inside the annotated homeodomain only (human NKX2-5 residues 138–197; measured 100% of 60 pairs); log the figure elsewhere.
 
 ## 5. Part 2: viewer and Streamlit app
 
@@ -454,7 +461,6 @@ data/                               # generated inputs, outputs, and downloaded 
 tests/
   fixtures/alliance/  fixtures/ensembl/   # raw API responses saved during the spec review
   fixtures/http/                    # the offline cache (http_cache.sqlite), recorded by scripts/record_fixtures.py
-  fixtures/alignments/
 .env.example                        # template for the optional .env (NCBI credentials, cache directory)
 README.md                           # overview, setup, and status; completed in Phase 8
 pyproject.toml                      # dependencies, extras, pytest and ruff settings
@@ -502,6 +508,7 @@ Status: complete on 2026-12-03. All five checks pass offline (`tests/test_pipeli
 **Phase 2: alignment.**
 `translate.py`, then `pairwise.py`, `msa.py`, `stats.py`, and the CLI `--align` and `--pair` flags.
 *Accept:* invariants I1–I4 pass in both modes on all fixtures, including the mitochondrial, selenoprotein, leftover-base, and internal-stop cases; the agreement test passes; `wingman Cdk1 --align msa` writes the aligned FASTA files.
+Status: complete on 2026-12-03 (`tests/test_align.py`, `tests/test_cli.py`). The invariants run on `Cdk1`, `mt:CoI`, and `tin` (MSA, and every fly–ortholog pair), on `Cdk1 --all-transcripts` (two real transcripts with leftover bases), on human GPX1 (selenocysteine), and on synthetic internal-stop, leftover-base, and ambiguous-base records. The `Cdk1` MSA has 8 rows and 336 codon columns; fly–human pairwise identity is 71.7% (213/297).
 
 **Phase 3: codon viewer.**
 `colors.py`, `render.py` with all three layouts and all controls, and the CLI `--html` export.
