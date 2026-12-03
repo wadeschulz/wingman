@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from wingman.align import msa, pairwise
 from wingman.align.stats import ColumnStats, PairwiseStats, column_stats, pairwise_stats
 from wingman.align.translate import (
+    GUIDE_TREES,
     MAX_PAIRWISE_LENGTH,
     AlignedRow,
     AlignParams,
@@ -26,7 +27,7 @@ from wingman.align.translate import (
 from wingman.models import CdsRecord
 
 __all__ = [
-    "MODES", "AlignParams", "AlignedRow", "Cell", "CodonAlignment", "ColumnStats",
+    "GUIDE_TREES", "MODES", "AlignParams", "AlignedRow", "Cell", "CodonAlignment", "ColumnStats",
     "PairwiseStats", "align", "alignment_key", "usable_records",
 ]
 
@@ -125,6 +126,11 @@ def align(
         warnings.append(
             f"low identity ({stats.identity_aligned_pct:.0f}% over aligned columns): "
             f"the alignment may not reflect homology outside conserved domains")
+    if stats is not None and stats.low_coverage:
+        warnings.append(
+            f"low coverage ({stats.aligned} aligned columns: {100 * stats.coverage_a:.0f}% of "
+            f"{rows[0].seq_id}, {100 * stats.coverage_b:.0f}% of {rows[1].seq_id}): "
+            f"the sequences may be unrelated")
     return CodonAlignment(
         mode=mode, rows=rows, columns=column_stats(rows), pairwise=stats, params=params,
         aligner=description, excluded=tuple(excluded), warnings=tuple(warnings))

@@ -29,18 +29,19 @@ def fetch_orthologs(
     stringency: str = "stringent",
     species: Sequence[Species] = ORTHOLOG_SPECIES,
     best_only: bool = False,
+    page_size: int = endpoints.ORTHOLOG_PAGE,
 ) -> list[Ortholog]:
     """Orthologs in the requested species, ordered by ``species`` order, then by
     (best, best-reverse, method count) descending, then symbol.
 
-    Pages until ``total`` records are read. An empty list is trusted only after
+    Pages (``page_size`` records each) until ``total`` records are read. An empty list is trusted only after
     ``endpoints.alliance_gene`` confirms the gene exists; an unknown gene raises
     ``ValueError``. Taxa outside ``species`` (including X. laevis) are dropped.
     """
     if stringency not in STRINGENCIES:
         raise ValueError(f"stringency must be one of {STRINGENCIES}, not {stringency!r}")
     curie = fbgn if fbgn.startswith("FB:") else f"FB:{fbgn}"
-    records = _read_pages(client, curie, stringency)
+    records = _read_pages(client, curie, stringency, page_size)
     if not records:
         gene = endpoints.alliance_gene(client, curie)
         if not gene.ok:
@@ -153,12 +154,13 @@ def orthologs_from_file(
     return _select(orthology.by_gene.get(curie, ()), species, best_only)
 
 
-def _read_pages(client: Client, curie: str, stringency: str) -> list[dict[str, Any]]:
+def _read_pages(client: Client, curie: str, stringency: str,
+                page_size: int = endpoints.ORTHOLOG_PAGE) -> list[dict[str, Any]]:
     """Every ``results`` entry, following pages until ``total`` records are read."""
     records: list[dict[str, Any]] = []
     page = 1
     while True:
-        result = endpoints.alliance_orthologs(client, curie, stringency, page)
+        result = endpoints.alliance_orthologs(client, curie, stringency, page, page_size)
         if not result.ok:
             raise HttpError(f"Alliance orthologs for {curie}, page {page}: {result.reason}")
         batch = result.data.get("results", [])

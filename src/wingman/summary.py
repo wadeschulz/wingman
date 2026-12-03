@@ -6,7 +6,7 @@ be tested directly.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 import pandas as pd
 
@@ -113,3 +113,26 @@ def counts(result: PipelineResult) -> dict[str, int]:
         "failed": statuses.count(STATUS_FAILED),
         "skipped": statuses.count(STATUS_SKIPPED),
     }
+
+
+# ------------------------------------------------- a candidate chosen for an ambiguous query
+
+
+def choice_applies(choice: Mapping[str, object] | None, text: str) -> bool:
+    """Whether a remembered candidate choice is for ``text`` (exact, case-sensitive)."""
+    return choice is not None and choice.get("typed") == text
+
+
+def query_to_run(text: str, choice: Mapping[str, object] | None) -> str:
+    """The query to give the pipeline for the typed ``text``.
+
+    ``choice`` records that the user picked one gene for an ambiguous text
+    (``{"typed": "Dl", "fbgn": "FBgn0000463", ...}``); the same text then runs that
+    FBgn. Any other text runs as typed.
+    """
+    return str(choice["fbgn"]) if choice_applies(choice, text) else text
+
+
+def choice_label(typed: str, symbol: str, fbgn: str) -> str:
+    """``Dl → Delta (FBgn0000463)``: what was typed and the gene it stands for."""
+    return f"{typed} \u2192 {symbol} ({fbgn})"

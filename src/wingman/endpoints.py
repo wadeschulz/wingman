@@ -20,6 +20,7 @@ EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 VERSION_TTL = 24 * 3600.0
 LOOKUP_CHUNK = 200  # POST /lookup/id accepts 1000; expanded records are large
 SEQUENCE_CHUNK = 50  # POST /sequence/id accepts at most 50
+ORTHOLOG_PAGE = 1000  # orthologs per Alliance page; no fly gene is known to need a second
 
 
 # ------------------------------------------------------------------ release versions
@@ -60,13 +61,18 @@ def alliance_gene(client: Client, curie: str) -> Result:
 
 
 def alliance_orthologs(client: Client, curie: str, stringency: str = "stringent",
-                       page: int = 1) -> Result:
-    """One page of orthologs. A zero-result answer has no ``results`` key at all."""
+                       page: int = 1, limit: int = ORTHOLOG_PAGE) -> Result:
+    """One page of orthologs; pages are numbered from 1 and hold ``limit`` records.
+
+    A zero-result answer has no ``results`` key at all, and so does a page past the end.
+    """
+    options = f"stringency={stringency};page={page}"
+    if limit != ORTHOLOG_PAGE:
+        options += f";limit={limit}"
     return client.get(
         f"{ALLIANCE}/gene/{curie}/orthologs",
-        Key("alliance.orthologs", curie, f"stringency={stringency};page={page}",
-            alliance_release(client)),
-        params={"filter.stringency": stringency, "limit": 1000, "page": page},
+        Key("alliance.orthologs", curie, options, alliance_release(client)),
+        params={"filter.stringency": stringency, "limit": limit, "page": page},
     )
 
 
@@ -137,8 +143,31 @@ def ncbi_nuccore_summary(client: Client, uid: str) -> Result:
     )
 
 
+def ncbi_mane_select(client: Client, uids: Iterable[str]) -> Result:
+    """esearch for those of the nuccore ``uids`` that carry the MANE Select keyword.
+
+    ``esearchresult.idlist`` holds the matching UIDs (at most one per gene).
+    """
+    wanted = sorted(set(uids), key=int)
+    term = f"({' OR '.join(f'{uid}[uid]' for uid in wanted)}) AND \"MANE Select\"[Keyword]"
+    return client.get(
+        f"{EUTILS}/esearch.fcgi", Key("ncbi.mane_select", ",".join(wanted)),
+        params={"db": "nuccore", "term": term, "retmode": "json", **ncbi_params()},
+    )
+
+
+def ncbi_gene_summary(client: Client, gene_id: str) -> Result:
+    """esummary for one gene. ``result[gene_id]`` has ``geneticsource`` ("genomic" or
+    "mitochondrion") and ``genomicinfo[0].chraccver``, the genomic accession it lies on."""
+    return client.get(
+        f"{EUTILS}/esummary.fcgi", Key("ncbi.gene_summary", gene_id),
+        params={"db": "gene", "id": gene_id, "retmode": "json", **ncbi_params()},
+    )
+
+
 def ncbi_cds_fasta(client: Client, accession: str) -> Result:
-    """CDS FASTA for an mRNA accession. NCBI reports a bad ID as text in a 200."""
+    """CDS FASTA for an mRNA accession, or every CDS on a genomic one (only ever a
+    mitochondrial genome here). NCBI reports a bad ID as text in a 200."""
     return client.get(
         f"{EUTILS}/efetch.fcgi", Key("ncbi.cds_fasta", accession),
         params={"db": "nuccore", "id": accession, "rettype": "fasta_cds_na",

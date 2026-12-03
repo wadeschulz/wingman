@@ -185,7 +185,7 @@ def test_flybase_cds_matches_ensembl(offline_client):
     assert record["sequence"] == ensembl.data["seq"]
 
 
-@pytest.mark.parametrize("symbol", ["Cdk1", "tin", "mt:CoI", "rpr", "Dl", "h"])
+@pytest.mark.parametrize("symbol", ["Cdk1", "tin", "mt:CoI", "rpr", "endos", "Dl", "h"])
 def test_search_is_recorded_for_every_test_query(offline_client, symbol):
     assert ep.alliance_search(offline_client, symbol).data["total"] > 0
 

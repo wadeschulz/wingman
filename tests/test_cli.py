@@ -97,6 +97,20 @@ def test_missing_reference_tables_exit_1(tmp_path, capsys):
     ["Cdk1", "--align", "local"], ["Cdk1", "--pair", "a", "b"],
     ["Cdk1", "--align", "msa", "--pair", "a", "b"], ["Cdk1", "--align", "pairwise", "--pair", "a"],
     ["Cdk1", "--html"], ["Cdk1", "--align", "none", "--html"],
+    ["Cdk1", "--align", "msa", "--html-scheme", "none"], ["Cdk1", "--html-nt-colours"],
+    ["Cdk1", "--align", "msa", "--html", "--html-scheme", "rainbow"],
+    ["Cdk1", "--align", "msa", "--html", "--html-highlight", "120"],
+    ["Cdk1", "--align", "msa", "--html", "--html-level", "codon"],
+    ["Cdk1", "--align", "msa", "--html", "--html-layout", "scroll", "--html-wrap", "60"],
+    ["Cdk1", "--align", "msa", "--html", "--html-layout", "wrapped", "--html-window", "1", "50"],
+    ["Cdk1", "--align", "msa", "--html", "--html-window", "1", "0"],
+    ["Cdk1", "--align", "msa", "--html", "--html-wrap", "0"],
+    ["Cdk1", "--guide-tree", "nj"], ["Cdk1", "--align", "pairwise", "--guide-tree", "nj"],
+    ["Cdk1", "--align", "msa", "--guide-tree", "mst"],
+    ["Cdk1", "--gap-open", "12"], ["Cdk1", "--align", "msa", "--gap-extend", "1"],
+    ["Cdk1", "--align", "pairwise", "--gap-open", "-10"],
+    ["Cdk1", "--align", "pairwise", "--gap-extend", "nan"],
+    ["Cdk1", "--align", "pairwise", "--gap-open", "ten"],
 ])
 def test_usage_errors_exit_2(args, capsys):
     with pytest.raises(SystemExit) as error:
@@ -142,6 +156,24 @@ def test_align_pairwise_default_and_named_pair(tmp_path, capsys):
                "Cele_T05G5.3.1", out=tmp_path) == 0
     named = tmp_path / "FBgn0004106_Scer_YBR160W_mRNA_vs_Cele_T05G5.3.1_protein_aligned.fasta"
     assert list(aligned(named)) == ["Scer_YBR160W_mRNA", "Cele_T05G5.3.1"]
+
+
+def test_align_parameters_reach_the_aligner(tmp_path, capsys):
+    assert run("tin", "--align", "msa", "--guide-tree", "nj", out=tmp_path / "nj") == 0
+    assert "guide tree nj" in capsys.readouterr().out
+    assert run("tin", "--align", "msa", out=tmp_path / "upgma") == 0
+    assert "guide tree upgma" in capsys.readouterr().out
+
+    assert run("tin", "--align", "pairwise", out=tmp_path / "default") == 0
+    assert "gap open -10.0, extend -0.5" in capsys.readouterr().out
+    assert run("tin", "--align", "pairwise", "--gap-open", "25", "--gap-extend", "2",
+               out=tmp_path / "harsh") == 0
+    assert "gap open -25.0, extend -2.0" in capsys.readouterr().out
+    default, harsh = (aligned(next((tmp_path / d).glob("*_protein_aligned.fasta")))
+                      for d in ("default", "harsh"))
+    assert list(default) == list(harsh) and default != harsh
+    assert {k: v.replace("-", "") for k, v in default.items()} == \
+        {k: v.replace("-", "") for k, v in harsh.items()}
 
 
 def test_align_with_an_unknown_pair_fails_after_writing_the_fetch_outputs(tmp_path, capsys):

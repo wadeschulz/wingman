@@ -1,6 +1,6 @@
 # wingman spec: Drosophila gene symbol → ortholog CDSs, codon alignment, and viewer
 
-Revision 8 (2026-12-03). Phases 0–4 are complete. Phase 0 findings are in `PHASE0.md`; what Phase 1 learned from the real tables and recorded responses is folded in below and marked **[data]**. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
+Revision 9 (2026-12-03). Phases 0–4 are complete, and the gaps each phase left in `TODO.md` were worked through afterwards; what that found is folded in below. Phase 0 findings are in `PHASE0.md`; what Phase 1 learned from the real tables and recorded responses is folded in below and marked **[data]**. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
 
 ## 1. Overview
 
@@ -135,6 +135,7 @@ Why case-sensitive: `Dl` is a case-exact synonym of both *Delta* (FBgn0000463) a
   - What it does not do: make a run fully offline. Stages 3–5 still need the Alliance gene record and Ensembl for every ortholog, so an offline run works only for genes already in the HTTP cache. The file saves one API call per query and pins the ortholog list to a file release, which is what matters for large batches.
 - Provenance: `GET /api/releaseInfo` → `releaseVersion`, `releaseDate`.
 - OpenAPI document: `https://www.alliancegenome.org/openapi`. It lists parameters but not useful response schemas, so fixtures are still required.
+- Paging: pages count from 1 and keep a stable order, and a page past the end has no `results` **[live]** (checked with `Cdk1` in pages of 3; `fetch_orthologs` takes a `page_size`). No fly gene needs a second page of 1000: the largest stringent set in the bulk file is 175 (Cyp18a1) and the largest `all` total seen is 645 (crol).
 
 ### Stage 3. Map ortholog → CDS source ID
 
@@ -148,7 +149,7 @@ One-to-many handling:
 - Rat cross-references include strain assemblies (one reference gene plus three others for `RGD:620520`) **[live]**. Look each ID up and keep only those whose `species` equals the Ensembl name in the species table.
 - If more than one gene remains (for example human alternate haplotypes), keep the one on a primary chromosome; if still tied, record all in the manifest and take the lowest stable ID.
 - A cross-referenced ID that is retired in the current Ensembl release is a miss for that ID, with a note in the log. The gene falls through to the next route only if no other ID remains. In both recorded cases (two rat genes in the `tin` (`all`) set, such as `ENSRNOG00000060782`) the Alliance record also lists a current ID, so the gene still maps by `alliance_xref` **[data]**.
-- "Primary chromosome" is judged from the seq region name, since the lookup record has no coordinate-system field: the species' mitochondrial region, or a name matching `\d{1,2}[LR]?|[XYWZ]|[IVX]+`. No recorded gene needs this tie-break, so it is tested with mocks only. `other_candidates` lists every same-species ID that was not chosen.
+- "Primary chromosome" is judged from the seq region name, since the lookup record has no coordinate-system field: the species' mitochondrial region, or a name matching `\d{1,2}[LR]?|[XYWZ]|[IVX]+`. Recorded cases: human HLA-A by `ensembl_xref` (one gene on chromosome 6, seven on `HSCHR6_MHC_*` regions) and rat Arpp19 (two IDs on primary chromosomes, the lowest taken) **[data]**. `other_candidates` lists every same-species ID that was not chosen.
 
 ### Stage 4. Select transcript
 
@@ -157,7 +158,8 @@ One-to-many handling:
 - Policy: the canonical transcript if its biotype is `protein_coding` and it has a `Translation`. Otherwise the `protein_coding` transcript with the greatest `Translation.length`; ties broken by complete CDS (start to stop), then by lexicographically smallest stable ID. Record the reason. The complete-CDS tie-break is not implemented: the lookup record does not say whether a CDS is complete, so a tie on length goes straight to the smallest ID **[data]**.
 - A gene with no `protein_coding` transcript is skipped with reason `non_coding`.
 - `--all-transcripts` returns every `protein_coding` transcript. Transcripts with identical CDSs are kept in the FASTA but collapsed to one row for alignment, with the others listed in the manifest.
-- NCBI route: `elink.fcgi?dbfrom=gene&db=nuccore&linkname=gene_nuccore_refseqrna&id={gene_id}` returns nuccore UIDs, not accessions; `esummary.fcgi?db=nuccore&id={uid}` gives `accessionversion` **[live]**. Prefer MANE Select (human), then `NM_` over `XM_`, then longest CDS, then lowest accession. Never use `NR_`/`XR_`. Implemented so far: `NM_` before `XM_`, then the lowest accession. MANE Select and longest CDS are not in `esummary` and are not implemented.
+- NCBI route: `elink.fcgi?dbfrom=gene&db=nuccore&linkname=gene_nuccore_refseqrna&id={gene_id}` returns nuccore UIDs, not accessions; `esummary.fcgi?db=nuccore&id={uid}` gives `accessionversion` **[live]**. Prefer MANE Select (human), then `NM_` over `XM_`, then longest CDS, then lowest accession. Never use `NR_`/`XR_`. MANE Select is not in `esummary`; it is a nuccore keyword, found with `esearch db=nuccore` and the term `({uid}[uid] OR …) AND "MANE Select"[Keyword]`, asked only for human genes with more than one `NM_` **[live]** (human CDK1: `NM_001786.5`). CDS length costs one `efetch` per candidate, so it is measured only among the best kind when there is no MANE Select, or for every mRNA with `--all-transcripts` (mouse Arpp19: `NM_001142655.1`, not the lowest accession). Transcript reasons: `mane_select`, `refseq_nm`, `refseq_xm`, `ncbi_mitochondrial_cds`.
+- NCBI, mitochondrial genes: they have no RefSeq mRNA (`elink` returns no links), so a gene with no RefSeq RNA gets one `esummary db=gene` request; `geneticsource: "mitochondrion"` and `genomicinfo[0].chraccver` identify the genome, the CDS is picked by `GeneID` from the genome's `fasta_cds_na`, and it gets the species' mitochondrial code **[live]**. The nuccore `esummary.geneticcode` is the nuclear code even on a mitochondrial genome, and the CDS header has no `transl_table`; do not use either.
 - The Drosophila reference uses the same policy through Ensembl (`drosophila_melanogaster`). FlyBase is its fallback: `GET https://api.flybase.org/api/v1.0/sequence/id/{FBgn}/CDS` returns one record per protein isoform (FBpp) with no canonical flag, so take the longest CDS, then the lowest FBpp, and de-duplicate identical sequences. Record FBtr and FBpp.
 - Independently chosen canonical isoforms can differ in exon content. Large indels between orthologs may be isoform artefacts; say so in the viewer's help text.
 
@@ -190,7 +192,7 @@ QC flags, each with a severity:
 | `leftover_bases` | Length not divisible by 3; report the bases | warn |
 | `internal_stop` | Stop codon inside `codons` under the chosen table | warn |
 | `ambiguous_bases` | Characters other than A, C, G, T | warn |
-| `cds_5prime_incomplete`, `cds_3prime_incomplete` | CDS starts or ends with `N`, or the NCBI header marks it partial. Ensembl's own partial-CDS flags are not in the lookup record, so a truncated Ensembl transcript shows up as `nonstandard_start`, or `no_terminal_stop` with `leftover_bases`, instead **[data]** | warn |
+| `cds_5prime_incomplete`, `cds_3prime_incomplete` | CDS starts or ends with `N`, or `<` / `>` in the NCBI header's `[location=…]` (the only marker; 70 real partial records carry no `[partial=]` tag) **[live]**. Ensembl REST exposes no `cds_start_NF` / `cds_end_NF` anywhere (`/lookup/id` and `/overlap/id`, JSON, XML, and GFF3) **[live]**. Ensembl's own partial-CDS flags are not in the lookup record, so a truncated Ensembl transcript shows up as `nonstandard_start`, or `no_terminal_stop` with `leftover_bases`, instead **[data]** | warn |
 | `translation_mismatch` | `protein_display` differs from the source protein apart from recorded `U` overrides and an `M` at an alternative start | warn |
 | `empty_cds` | No complete codon | exclude from alignment |
 
@@ -198,7 +200,7 @@ Flagged sequences stay in the outputs and the viewer unless the severity is "exc
 
 ### Outputs
 
-A unique `seq_id` identifies every sequence everywhere (FASTA, manifest, alignment, filenames): `{species_code}_{transcript_id}`, sanitised to `[A-Za-z0-9_.-]`. If two Alliance genes map to the same transcript, the first keeps the sequence and the second gets a manifest row with status `skipped` and reason `same_transcript_as:{gene}`. Species codes: `Dmel`, `Hsap`, `Mmus`, `Rnor`, `Drer`, `Xtro`, `Cele`, `Scer`. Output filenames use the FBgn, not the symbol, because fly symbols contain characters such as `:` and `(` (`mt:CoI`, `l(1)10Cb`).
+A unique `seq_id` identifies every sequence everywhere (FASTA, manifest, alignment, filenames): `{species_code}_{transcript_id}`, sanitised to `[A-Za-z0-9_.-]`. If two Alliance genes map to the same transcript, the first keeps the sequence and the second gets a manifest row with status `skipped` and reason `same_transcript_as:{gene}` (recorded case: `endos`, where rat Arpp19 and LOC100360828 both map to `ENSRNOG00000023086` **[data]**). Species codes: `Dmel`, `Hsap`, `Mmus`, `Rnor`, `Drer`, `Xtro`, `Cele`, `Scer`. Output filenames use the FBgn, not the symbol, because fly symbols contain characters such as `:` and `(` (`mt:CoI`, `l(1)10Cb`).
 
 1. `{FBgn}_ortholog_cds.fasta`. Header: `>{seq_id} species={token} gene={curie} symbol={symbol} transcript={id} best={Y|N} best_rev={Y|N} methods={matched}/{total}`. The first token is whitespace-free and unique.
 2. `{FBgn}_manifest.tsv`. One row per (gene, selected transcript), plus the `role=query` row. Columns:
@@ -218,7 +220,9 @@ A unique `seq_id` identifies every sequence everywhere (FASTA, manifest, alignme
 wingman QUERY [--species TOKEN ...] [--stringency {stringent,all}] [--orthologs {api,file}]
              [--best-only]
              [--all-transcripts] [--no-reference]
-             [--align {none,msa,pairwise}] [--pair SEQID_A SEQID_B] [--html]
+             [--align {none,msa,pairwise}] [--pair SEQID_A SEQID_B]
+             [--guide-tree {upgma,sl,slink,nj}] [--gap-open PENALTY] [--gap-extend PENALTY]
+             [--html] [--html-layout … --html-highlight PERCENT]
              [--out DIR] [--reference-dir DIR] [--flybase-release fb_YYYY_MM]
              [--cache-dir DIR] [--refresh] [--offline] [-v]
 wingman --batch FILE [same options]
@@ -226,6 +230,9 @@ wingman --batch FILE [same options]
 
 - Batch file: one query per line, `#` comments allowed. Each query gets its own output files. An unresolved or ambiguous query is recorded in `batch_summary.tsv` and the batch continues.
 - Exit codes: 0 success; 1 at least one query failed or was ambiguous; 2 usage error. A cache miss in offline mode and missing reference tables also exit 1.
+- `--guide-tree` goes with `--align msa`; `--gap-open` and `--gap-extend` go with `--align pairwise` and are positive penalties as in needle (defaults 10 and 0.5). The wrong mode or an invalid value is a usage error. The end-gap score is library-only.
+- `--html` display options (`wingman.viewer.flags`), all needing `--html`: `--html-layout {scroll,wrapped,windowed}`, `--html-wrap CODONS`, `--html-window START WIDTH`, `--html-rows {both,aa,nt}`, `--html-compare {all,differences}`, `--html-level {aa,codon}`, `--html-scheme {clustal,hydrophobicity,colorblind,none}`, `--html-nt-colours`, `--html-highlight PERCENT`.
+- `--reference-dir` defaults to `WINGMAN_REFERENCE_DIR`, then `./data` if it exists, then the per-user data directory (`platformdirs`); `wingman.reference.resolve_reference_dir` is the one place that decides. `python -m wingman.reference` is the download command for an installed copy (`scripts/download_reference.py` wraps it).
 - `--html` needs `--align msa` or `--align pairwise` (usage error otherwise). `--pair` needs `--align pairwise` (usage error otherwise); without it the pair is the fly sequence and the first ortholog. A `--pair` ID that is not among the alignable records fails that query (exit 1) after its FASTA, manifest, and log are written. With fewer than two alignable sequences no alignment file is written and the query still succeeds. `--out` defaults to the current directory, `--reference-dir` to `./data`, and `--flybase-release` to the newest release present.
 - FASTA header fields that do not apply to the query row are written as `NA`.
 - Zero orthologs is a success: write the manifest with the query row only.
@@ -261,7 +268,7 @@ CDSs from different species cannot be aligned reliably at the nucleotide level, 
 
 ### Mode A: MSA with FAMSA (`pyfamsa`)
 
-- `Aligner(guide_tree="upgma", threads=1).align([Sequence(id_bytes, seq_bytes), …])` **[ran]**. Set `guide_tree` explicitly; the default is `sl`. The default matrix is PFASUM43, not BLOSUM62.
+- `Aligner(guide_tree="upgma", threads=1).align([Sequence(id_bytes, seq_bytes), …])` **[ran]**. Set `guide_tree` explicitly; the default is `sl`. pyfamsa 0.7.0 accepts `upgma`, `sl`, `slink`, and `nj` only **[ran]**; `AlignParams` validates the guide tree and that gap scores are finite and ≤ 0. The default matrix is PFASUM43, not BLOSUM62.
 - Output order equals input order, and duplicates are retained **[ran]**.
 - About 0.1 s for ten 600-aa proteins **[ran]**.
 - Licence: `GPL-3.0-or-later`. Wheels exist for Linux (glibc ≥ 2.34) x86-64 and ARM, macOS x86-64 and ARM, and Windows x86-64 only.
@@ -288,7 +295,7 @@ CodonAlignment
   params: AlignParams                  # guide tree, gap scores, end-gap policy
   aligner: str                         # aligner name and version, matrix, and the parameters, as text
   excluded: (seq_id, reason) pairs     # records left out, see "Aligner input"
-  warnings: list[str]                  # low identity, size guard
+  warnings: list[str]                  # low identity, low coverage, size guard
 
 AlignedRow
   record: CdsRecord                    # species, IDs, qc_flags, genetic_code, terminal_stop, leftover
@@ -335,7 +342,8 @@ Pairwise (`PairwiseStats`):
 - Columns where either residue is a placeholder `X`, `*`, or `U` are never identical or similar. Do not use Biopython's `counts()` directly: it scores `X`/`X` as an identity **[ran]**.
 - Gaps = gap columns, plus the number of gap openings. Score as reported.
 - The identity bar in pairwise mode is a 10-codon sliding window.
-- Show a low-identity warning when identity over aligned columns is below 30%. Real orthologs rarely trip it: fly `tin` against human NKX2-5 is 37% over aligned columns (18% over the alignment length), and the lowest fly–ortholog pair in the recorded queries is 33% **[ran]**. With free end gaps, two unrelated proteins can also score above 30% over a handful of aligned columns (fly Cdk1 against human MT-CO1: 3 aligned columns, 33%), so the warning does not detect non-homology (`TODO.md`).
+- Show a low-identity warning when identity over aligned columns is below 30%. Real orthologs rarely trip it: fly `tin` against human NKX2-5 is 37% over aligned columns (18% over the alignment length), and the lowest fly–ortholog pair in the recorded queries is 33% **[ran]**. With free end gaps, two unrelated proteins can also score above 30% over a handful of aligned columns (fly Cdk1 against human MT-CO1: 3 aligned columns, 33%), so there is a second warning.
+- Show a low-coverage warning when neither sequence has half of its residues in aligned columns (`max(coverage_a, coverage_b) < 0.5`). Across the 95 fly–ortholog pairs of the recorded queries the better-covered sequence is never below 0.58 (fly `tin` vs mouse Nkx2-6), so none warns; the lower coverage is no use as a rule (0.39 among stringent `tin` orthologs, 0.09 for mouse Zfhx4, where only the homeodomain aligns). Of 1357 unrelated pairs among the recorded sequences, 72% get this warning, 59% the low-identity one, and 93% at least one **[ran]**. The rest align over more than half of one sequence at 30–35% identity; the warnings do not detect non-homology.
 
 ### Agreement test
 
@@ -354,7 +362,7 @@ Requirements on the renderer:
 - Escape all interpolated text with `html.escape`.
 - Prefix every CSS class (`st.html` styles are global to the page).
 - Set an explicit monospace font, and explicit foreground and background colours that work in light and dark themes. The view is a fixed light panel (dark text on white) whatever the page theme, so the residue colours always sit on the background they were chosen for.
-- Fixed-width cells: each codon cell is `inline-block` with width `3ch` plus a gap, with the amino acid centred beneath it.
+- Fixed-width cells: each codon cell is a fixed-width item of its row (`3ch` plus a gap), with the amino acid centred beneath it.
 
 Layout:
 - Ruler along the top, tick every 10 codons.
@@ -365,7 +373,8 @@ Layout:
 - Tooltip per codon via `title`: species, gene ID, transcript ID, amino acid name, codon, alignment column, ungapped position.
 - Above the alignment: a summary line (mode, sequence and column counts, aligner and parameters), the pairwise statistics, warnings, and excluded records. Below it: the reference, what dots and highlights mean, and reading notes, including the isoform caveat of stage 4. Both can be switched off (`header`, `notes`).
 - The view's layout class is `wm-layout-{layout}`; `wm-scroll` is the scrolling container only.
-- Structure for tests and tools: each block is `div.wm-block[data-start][data-end]` (1-based columns); each sequence row is `div.wm-row.wm-seq[data-seq]`; each codon is `span.wm-c` holding `span.wm-n` (nucleotides) and `span.wm-a` (amino acid).
+- Structure for tests and tools: each block is `div.wm-block[data-start][data-end]` (1-based columns); each sequence row is `div.wm-row.wm-seq[data-seq]`; each codon is a `<b>` directly inside its row, with the nucleotides as its own text (each base in `<u class="wm-nX">` when nucleotide colours are on) and the amino acid in a child `<i>` carrying the residue class `wm-r…`. Cells have no class of their own (styled as `.wm-row>b`), which keeps the HTML small; a cell's only classes are `wm-u` (unreliable column) and `wm-h` (highlighted). The identity bar is the bottom border of its cell (`wm-b0`…`wm-b10`). `st.html` keeps this markup **[ran]**.
+- Printing the standalone page: the print rules keep blocks whole (`break-inside: avoid`), print the residue colours, remove the scroll container, and size the font so the widest block fits between 10 mm margins on A4 and Letter (portrait down to 8 px, then landscape, floor 6 px). They are prefixed with `body` because the fragment's `<style>` comes later and would otherwise win **[ran]** (Firefox only). A block taller than a page cannot be kept whole, and the scroll layout still clips in print.
 
 Layouts:
 
@@ -375,7 +384,7 @@ Layouts:
 | Wrapped | Blocks of 30 codons stacked vertically; all blocks | On request; used for the HTML export and printing |
 | Windowed | Start codon and width inputs | Default above 50,000 codon cells |
 
-Rendering 50,000 codon cells takes well under a second and gives about 8.5 MB of HTML (about 170 bytes per cell, most of it the tooltip) **[ran]**, so the whole alignment is rendered in the common case. The layout can always be set explicitly; the 50,000-cell rule only picks the default. The window defaults to 150 codons and out-of-range starts are clamped.
+Rendering 50,000 codon cells takes well under a second and gives about 5.8 MB of HTML (115–140 bytes per cell; 75–85 of them are the tooltip, of which about 50 are the species, gene, and transcript repeated on every cell) **[ran]**, so the whole alignment is rendered in the common case. The layout can always be set explicitly; the 50,000-cell rule only picks the default. The window defaults to 150 codons and out-of-range starts are clamped.
 
 Controls (independent):
 - Rows shown: nucleotides + amino acids, amino acids only, nucleotides only.
@@ -406,11 +415,12 @@ MSAViewer facts **[ran]**:
 
 ### App structure
 
-- **Branding:** `st.set_page_config(page_icon=…)` with `assets/logo-icon.svg`, and `st.logo` with `assets/logo-lockup.svg` and `icon_image=assets/logo-icon-transparent.svg`. Streamlit 1.68 accepts the SVG paths **[ran]**.
+- **Branding:** `st.set_page_config(page_icon=…)` with `assets/logo-icon.svg`, and `st.logo` with `assets/logo-lockup.svg` and `icon_image=assets/logo-icon-transparent.svg`. Streamlit 1.68 accepts the SVG paths **[ran]**. The logo uses `size="large"`.
 - **Sidebar:** query input; species multiselect; stringency selector (`stringent` by default, or `all`, passed through to the Alliance filter); best-only; all-transcripts; Run button. Controls are disabled during a run.
 - **Settings:** the app has no flags. `wingman.config.app_settings()` reads `WINGMAN_OFFLINE` (use only the cache), `WINGMAN_REFERENCE_DIR`, and `WINGMAN_FLYBASE_RELEASE` from the environment or `.env`; `WINGMAN_CACHE_DIR` works as elsewhere. `.streamlit/config.toml` turns off Streamlit's usage statistics.
 - **Front-end helpers:** `wingman.summary` (no Streamlit in it) builds the manifest table, the default row selection, the notices about failed or missing sequences, and the QC summary.
-- **Run:** call `run_pipeline` with a callback feeding `st.status`. Partial failures show as warnings.
+- **Run:** call `run_pipeline` with a callback feeding `st.status`. Partial failures show as warnings. Every `status.update` must pass `expanded=True`; without it Streamlit 1.68 closes the box and hides the per-stage lines **[ran]**. Progress is per stage (0/n, then n/n).
+- **Advanced (sidebar expander):** ignore the cache for one run (the CLI's `--refresh`; disabled offline, and it resets itself after the run), orthologs from the bulk file (`orthology_source="file"`; off and disabled when the filter is `all`; a missing file shows the `ReferenceMissing` message), and leave out the fly reference. `wingman.config.pipeline_options()` builds the `PipelineOptions` from the form and `app_settings()`.
 - **State:** the current `PipelineResult` lives in `st.session_state`. Cross-session reuse comes from the on-disk HTTP cache. Do not put `st.cache_data` on `run_pipeline` (the callback is unhashable and is skipped on a cache hit **[ran]**). Use `st.cache_data` for `align()` and statistics only; the cache key is `alignment_key` and the records are passed unhashed.
 - **Widget state:** Streamlit drops a widget's value when the widget is not drawn (a closed lazy tab) or is redrawn disabled (the sidebar during a run) **[ran]**. The app therefore assigns every state key through `st.session_state` at the top of each run, which keeps the value. Without this the sidebar empties after a run and the mode and pair reset when another tab is opened.
 - **Tabs:**
@@ -421,8 +431,8 @@ MSAViewer facts **[ran]**:
 - Expensive tab bodies render lazily: `st.tabs(..., key=, on_change="rerun")` and each tab's `.open` **[ran]**. The Orthologs tab is always drawn, because the other tabs read its row selection. `AppTest` opens a tab by setting the tabs key in session state, and sets a row selection by assigning `{"selection": {"rows": [...]}}` to the dataframe's key **[ran]**.
 - A `None` option in `st.selectbox` shows as "Choose an option"; the automatic layout is the string `auto` in the app **[ran]**.
 - The sub-tabs of the Alignment tab arrive with the optional views (Phases 5–7); until then the tab holds the codon view only.
-- Standalone HTML export: the full alignment in wrapped layout with the current mode, colour scheme, and row selection, from the same `render()` function. The CLI `--html` flag uses it too.
-- Handled states: ambiguous query (show candidates and let the user pick), unresolved query, zero orthologs, a species with no CDS, reference fetch failed (warning; first row becomes the reference), very large alignment (windowed layout).
+- Standalone HTML export: the full alignment in wrapped layout with the current mode, colour scheme, and row selection, from the same `render()` function. The CLI `--html` flag uses it too, with the `--html-*` flags for the display options.
+- Handled states: ambiguous query (show candidates and let the user pick; the text box keeps what was typed, the chosen FBgn is run and remembered for that text, shown as `Dl → Delta (FBgn0000463)` under the box and with the result, and "Choose another gene" re-offers the candidates), unresolved query, zero orthologs, a species with no CDS, reference fetch failed (warning; first row becomes the reference), very large alignment (windowed layout).
 
 ### Tree (stretch)
 
@@ -454,6 +464,7 @@ src/
       tree.py                         # stretch
     viewer/
       render.py                       # CodonAlignment -> HTML (pure)
+      flags.py                        # the CLI's --html-* flags -> RenderOptions
       colors.py
       msa_overview.py                 # optional
     cli.py
@@ -482,17 +493,17 @@ LICENSE                             # GPL-3.0-or-later
 
 - **Fixtures:** raw Alliance and Ensembl responses from the spec review are in `tests/fixtures/alliance/` and `tests/fixtures/ensembl/` (see `tests/fixtures/README.md`) for parser tests. For everything else, the on-disk cache is the fixture format. `scripts/record_fixtures.py` records it by running the pipeline itself for every test query and option set against the live APIs, so the cache holds exactly the requests the pipeline makes; run it again whenever a stage adds or changes a request (cached items are not fetched again). Tests run with `--offline`. No test touches the network by default.
 - **FlyBase tables:** not committed, in full or trimmed. Resolver unit tests write small synthetic tables in the real format to a temporary directory (rows defined in the test code, including the `Dl`/`dl` and `h`/`H` collision sets). Tests that run the whole pipeline read the real tables from `data/`, pinned to one FlyBase release (`fb_2026_03`, the release the HTTP fixtures were recorded against; one constant in `tests/conftest.py`). They fail with the `ReferenceMissing` message, which names `scripts/download_reference.py --release fb_2026_03`, if that release is not there; they never download and never skip. Bump the pin only when re-recording the fixtures. The download code is tested with a mock transport.
-- **Live contract tests:** `pytest -m live`, run on demand and never blocking. Assert response shapes and invariants, not exact ortholog sets, which change between releases.
+- **Live contract tests:** `pytest -m live`, run on demand and never blocking (the default run is `-m 'not live and not emboss'`). Assert response shapes and invariants, not exact ortholog sets, which change between releases.
 - **Viewer:** structural assertions, plus a round-trip test that parses the rendered HTML back into per-row codon strings and compares them with the `CodonAlignment`, for all three layouts. Avoid whole-file snapshots.
-- **App:** Streamlit `AppTest` smoke tests against the offline cache. `AppTest` reads the `st.html` body but runs no browser, so sticky positioning, tooltips, and colours need a manual checklist.
-- **Independent check:** align the exported protein FASTA with EMBOSS needle (pairwise) and compare column registration in the homeodomain and one flanking region. Done by hand on 2026-12-03 with EMBOSS 6.6.0 (`needle -gapopen 10 -gapextend 0.5 -datafile EBLOSUM62`) for fly `tin` vs human NKX2-5 and mouse vs human NKX2-5: both alignments are identical to wingman's in every column, with the same length, identity, similarity, gap count, and score (246.5 and 1469.0) **[ran]**. EMBOSS is not a dependency and the check is not in the test suite.
+- **App:** Streamlit `AppTest` smoke tests against the offline cache. `AppTest` reads the `st.html` body but runs no browser, so sticky positioning, tooltips, and colours need a manual checklist. A headless-Firefox check on 2026-12-03 covered the dark theme (the light alignment panel reads well) and one live run (`wg`: 6 ortholog rows, 7 sequences, about 51 s on an empty cache).
+- **Independent check:** align the exported protein FASTA with EMBOSS needle (pairwise) and compare column registration in the homeodomain and one flanking region. Done by hand on 2026-12-03 with EMBOSS 6.6.0 (`needle -gapopen 10 -gapextend 0.5 -datafile EBLOSUM62`) for fly `tin` vs human NKX2-5 and mouse vs human NKX2-5: both alignments are identical to wingman's in every column, with the same length, identity, similarity, gap count, and score (246.5 and 1469.0) **[ran]**. Automated as `pytest -m emboss` (`tests/test_align.py`), deselected by default; it compares every column and needle's length, identity, similarity, gaps, and score, and fails, not skips, if `needle` is not on PATH. EMBOSS is not a dependency.
 - **Test queries:**
   - `Cdk1` → `FB:FBgn0004106` (primary). Stringent orthologs on 2026-12-03 are exactly one per v1 species, each best and best-reverse: human CDK1, mouse Cdk1, rat Cdk1, zebrafish cdk1, *X. tropicalis* cdk1, worm cdk-1, yeast CDC28 **[live]**. It is the default gene for end-to-end, alignment, viewer, and app tests: every species and both Ensembl divisions are covered, the expected manifest is eight rows, and the protein is short and well conserved. Human, rat, and mouse genes share the symbol, so it also exercises the D. mel filter in search.
   - `tin` → `FB:FBgn0004110` (secondary: one-to-many orthologs, species with no ortholog, the stringent/all difference, and the NKX2-5 pairs for the agreement and EMBOSS checks). Stringent orthologs on 2026-12-03: human NKX2-2; mouse Nkx2-3, Nkx2-5, Nkx2-6; rat Nkx2-3, Nkx2-5, Nkx2-6, Nkx2-8; zebrafish nkx2-5; *X. tropicalis* nkx2-2; worm ceh-27, ceh-28; none in yeast or *X. laevis*. Human NKX2-5 appears only with `--stringency all`.
   - `mt:CoI` (FBgn0013674): exercises mitochondrial genetic codes and filename sanitising.
   - `Dl` and `h`: must raise `AmbiguousSymbol`.
   - `rpr` (*reaper*, FBgn0011706): no orthologs at either stringency **[live]**; the zero-ortholog case. It is protein-coding, so the query row still has a CDS.
-  - Recorded without a fly query: human GPX1 (`ENSG00000233276`, `U` at residue 49), worm *ctc-1* (`WBGene00010964`, on `MtDNA`), and the NCBI route for yeast CDC28 (gene 852457, `NM_001178508.3`), whose CDS is identical to the Ensembl one.
+  - Recorded without a fly query: human GPX1 (`ENSG00000233276`, `U` at residue 49), worm *ctc-1* (`WBGene00010964`, on `MtDNA`), and the NCBI route for yeast CDC28 (gene 852457, `NM_001178508.3`), whose CDS is identical to the Ensembl one. Added while closing the Phase 1 gaps: `endos` (FBgn0061515, two rat genes on one transcript); forced-NCBI runs for `Cdk1`, `mt:CoI`, and `endos` (mouse); the partial RefSeq mRNAs `XM_031893897.1`, `XM_002938763.3`, `XM_031906400.1`; human HLA-A for the primary-chromosome tie-break; the unknown gene `FB:FBgn9999999` (orthologs: 200 with total 0; gene record: HTTP 400); the searches for `FBgn0004106` and `notagene123`; and `Cdk1` orthologs in pages of 3. The cache holds 648 entries.
 
 ## 8. Implementation plan
 

@@ -271,6 +271,25 @@ def test_alliance_fallback_only_when_the_tables_have_nothing(offline_client, tab
         resolve("nosuchgene", tables, offline_client)
 
 
+def test_alliance_fallback_for_an_fbgn(offline_client, tables):
+    """A real search by FBgn: one hit, matched by its ID."""
+    gene = resolve("FBgn0004106", FlyBaseTables(), offline_client)
+    assert (gene.fbgn, gene.symbol, gene.matched_by, gene.source) == (
+        "FBgn0004106", "Cdk1", "fbgn", "alliance_search")
+    assert gene.annotation_id is None
+    del tables.symbols["FBgn0004106"]  # as if the gene were newer than the tables
+    prefixed = resolve("FB:FBgn0004106", tables, offline_client)
+    assert (prefixed.fbgn, prefixed.matched_by, prefixed.annotation_id) == (
+        "FBgn0004106", "fbgn", "CG5363")
+
+
+@pytest.mark.parametrize("query", ["notagene123", "FBgn9999999"])
+def test_alliance_fallback_finds_nothing(offline_client, query):
+    """Real searches without a hit: the query is unresolved, not an error."""
+    with pytest.raises(UnresolvedSymbol):
+        resolve(query, FlyBaseTables(), offline_client)
+
+
 def test_no_client_means_no_fallback():
     with pytest.raises(UnresolvedSymbol):
         resolve("Cdk1", FlyBaseTables())

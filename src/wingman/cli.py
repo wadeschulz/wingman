@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from wingman import __version__
-from wingman.align import align
+from wingman.align import GUIDE_TREES, AlignParams, align
 from wingman.config import load_env
 from wingman.http import Client, HttpError
 from wingman.models import (
@@ -21,6 +21,8 @@ from wingman.models import (
 from wingman.pipeline import run_pipeline
 from wingman.reference import ReferenceMissing
 from wingman.species import BY_TOKEN, ORTHOLOG_SPECIES
+from wingman.viewer import RenderOptions
+from wingman.viewer.flags import add_html_arguments, html_options
 from wingman.writers import (
     write_alignment,
     write_alignment_html,
@@ -61,12 +63,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pair", nargs=2, metavar=("SEQID_A", "SEQID_B"),
                         help="the two sequences for --align pairwise, by seq_id "
                              "(default: the fly sequence and the first ortholog)")
+    parser.add_argument("--guide-tree", choices=GUIDE_TREES, metavar="METHOD",
+                        help=f"guide tree for --align msa: {', '.join(GUIDE_TREES)} "
+                             f"(default: {AlignParams().guide_tree})")
+    parser.add_argument("--gap-open", type=float, metavar="PENALTY",
+                        help="gap opening penalty for --align pairwise, zero or positive "
+                             f"(default: {-AlignParams().open_gap_score:g})")
+    parser.add_argument("--gap-extend", type=float, metavar="PENALTY",
+                        help="gap extension penalty for --align pairwise, zero or positive "
+                             f"(default: {-AlignParams().extend_gap_score:g})")
     parser.add_argument("--html", action="store_true",
                         help="with --align, also write the alignment as a standalone HTML page")
+    add_html_arguments(parser)
     parser.add_argument("--out", type=Path, default=Path("."), metavar="DIR",
                         help="output directory (default: current directory)")
     parser.add_argument("--reference-dir", type=Path, metavar="DIR",
-                        help="directory holding the FlyBase tables (default: ./data)")
+                        help="directory holding the FlyBase tables (default: "
+                             "$WINGMAN_REFERENCE_DIR, else ./data if it exists, else the "
+                             "per-user data directory)")
     parser.add_argument("--flybase-release", metavar="fb_YYYY_MM",
                         help="use this FlyBase release of the tables (default: newest present)")
     parser.add_argument("--cache-dir", type=Path, metavar="DIR",
@@ -99,14 +113,15 @@ def _summary(result: PipelineResult) -> str:
             f"{len(result.rows)} rows, {ok} with a CDS")
 
 
-def write_aligned(result: PipelineResult, mode: str, pair: tuple[str, str] | None,
-                  out: Path, html: bool = False) -> None:
+def write_aligned(result: PipelineResult, mode: str, params: AlignParams | None,
+                  pair: tuple[str, str] | None,
+                  out: Path, html: RenderOptions | None = None) -> None:
     """Align ``result.records`` and write the aligned FASTA files, and the HTML page
-    if ``html`` is set.
+    if ``html`` (its display options) is given.
 
     Raises ``ValueError`` for a pair that is not among the alignable records.
     """
-    alignment = align(result.records, mode, pair=pair)
+    alignment = align(result.records, mode, params, pair=pair)
     for seq_id, reason in alignment.excluded:
         print(f"  not aligned: {seq_id} ({reason})")
     if len(alignment.rows) < 2:
@@ -114,10 +129,10 @@ def write_aligned(result: PipelineResult, mode: str, pair: tuple[str, str] | Non
         return
     for path in write_alignment(alignment, result.fbgn, out).values():
         print(f"  {path}")
-    if html:
+    if html is not None:
         kind = "multiple" if alignment.mode == "msa" else "pairwise"
         title = f"{result.resolved.symbol} ({result.fbgn}): {kind} codon alignment"
-        print(f"  {write_alignment_html(alignment, result.fbgn, out, title)}")
+        print(f"  {write_alignment_html(alignment, result.fbgn, out, title, html)}")
     print(f"  {alignment.mode}: {len(alignment.rows)} sequences, {alignment.n_columns} codon "
           f"columns; {alignment.aligner}")
     stats = alignment.pairwise
@@ -130,8 +145,9 @@ def write_aligned(result: PipelineResult, mode: str, pair: tuple[str, str] | Non
 
 
 def run_one(query: str, options: PipelineOptions, client: Client, out: Path,
-            verbose: bool, mode: str = "none",
-            pair: tuple[str, str] | None = None, html: bool = False) -> dict[str, str]:
+            verbose: bool, mode: str = "none", params: AlignParams | None = None,
+            pair: tuple[str, str] | None = None,
+            html: RenderOptions | None = None) -> dict[str, str]:
     """Run one query and write its files. Returns a batch-summary entry; never raises
     for a problem with the query itself."""
     def progress(stage: str, done: int, total: int) -> None:
@@ -157,7 +173,7 @@ def run_one(query: str, options: PipelineOptions, client: Client, out: Path,
         print(f"  {path}")
     if mode != "none":
         try:
-            write_aligned(result, mode, pair, out, html)
+            write_aligned(result, mode, params, pair, out, html)
         except ValueError as e:
             print(f"error: {query}: {e}", file=sys.stderr)
             return entry | {"fbgn": result.fbgn, "symbol": result.resolved.symbol,
@@ -175,8 +191,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--offline and --refresh cannot be combined")
     if args.pair is not None and args.align != "pairwise":
         parser.error("--pair needs --align pairwise")
+    if args.guide_tree is not None and args.align != "msa":
+        parser.error("--guide-tree needs --align msa")
+    if (args.gap_open, args.gap_extend) != (None, None) and args.align != "pairwise":
+        parser.error("--gap-open and --gap-extend need --align pairwise")
+    try:
+        params = AlignParams.from_penalties(args.guide_tree, args.gap_open, args.gap_extend)
+    except ValueError as e:
+        parser.error(f"--gap-open, --gap-extend: {e}")
     if args.html and args.align == "none":
         parser.error("--html needs --align msa or --align pairwise")
+    html = html_options(parser, args)
     if args.orthologs == "file" and args.stringency != "stringent":
         parser.error("--orthologs file holds the stringent set only; "
                      "--stringency all needs --orthologs api")
@@ -201,8 +226,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with Client(args.cache_dir, offline=args.offline, refresh=args.refresh) as client:
             pair = tuple(args.pair) if args.pair else None
-            entries = [run_one(q, options, client, args.out, args.verbose, args.align, pair,
-                               args.html)
+            entries = [run_one(q, options, client, args.out, args.verbose, args.align, params, pair,
+                               html)
                        for q in queries]
     except ReferenceMissing as e:
         print(f"error: {e}", file=sys.stderr)

@@ -9,11 +9,13 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from conftest import FIXTURES, FLYBASE_RELEASE
+from orthology_file import write_orthology_file
 from test_viewer import Parsed
 from wingman import summary
-from wingman.config import app_settings
+from wingman.config import app_settings, pipeline_options
 from wingman.models import PipelineOptions
 from wingman.pipeline import run_pipeline
+from wingman.species import BY_TOKEN
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = str(ROOT / "app" / "streamlit_app.py")
@@ -197,12 +199,55 @@ def test_ambiguous_query_offers_the_candidates(app):
     picks = {button.key: button.label for button in app.button if button.key != "run"}
     assert picks == {"pick_FBgn0000463": "Delta (FBgn0000463)",
                      "pick_FBgn0260632": "dl (FBgn0260632)"}
-    # Picking a candidate runs it by FBgn. Neither gene is in the recorded cache, so
-    # offline the run stops at the first request.
+    # Picking a candidate runs it by FBgn and leaves the typed text in the box. Neither
+    # gene is in the recorded cache, so offline the run stops at the first request.
     app.button(key="pick_FBgn0000463").click().run()
-    assert app.text_input(key="query").value == "FBgn0000463"
-    assert len(app.error) == 1 and "not cached" in app.error[0].value
+    assert app.text_input(key="query").value == "Dl"
+    assert len(app.error) == 1 and "FBgn0000463" in app.error[0].value
+    assert "not cached" in app.error[0].value
     assert app.session_state["running"] is False
+    assert "Dl \u2192 Delta (FBgn0000463)" in texts(app.sidebar.caption)
+    # A plain Run of the same text runs the chosen gene again instead of asking again.
+    app.button(key="run").click().run()
+    assert not app.warning and "FBgn0000463" in app.error[0].value
+    # "Choose another gene" offers the candidates again without a request.
+    app.button(key="choose_again").click().run()
+    assert app.session_state["choice"] is None and len(app.warning) == 1
+    assert {b.key for b in app.button} == {"run", "pick_FBgn0000463", "pick_FBgn0260632"}
+    # The pick is for the text that was ambiguous, even if the box was edited since.
+    app.text_input(key="query").set_value("something else")
+    app.button(key="pick_FBgn0260632").click().run()
+    assert app.text_input(key="query").value == "Dl"
+    assert "FBgn0260632" in app.error[0].value
+    # Other text forgets the choice.
+    submit(app, "Cdk1")
+    assert app.session_state["choice"] is None and app.session_state["shown_as"] is None
+    assert "choose_again" not in {b.key for b in app.button}
+
+
+def test_picked_candidate_is_shown_with_the_result(monkeypatch, app):
+    """The pipeline is stubbed: no ambiguous gene is in the recorded cache."""
+    cdk1 = offline("Cdk1")
+    import wingman.pipeline as pipeline_module
+    real = pipeline_module.run_pipeline
+    asked = []
+
+    def fake(query, options=None, progress=None):
+        asked.append(query)
+        if query == "Dl":
+            return real(query, options, progress)  # ambiguous, from the FlyBase tables
+        return cdk1
+
+    monkeypatch.setattr(pipeline_module, "run_pipeline", fake)
+    submit(app, "Dl")
+    app.button(key="pick_FBgn0000463").click().run()
+    assert not app.exception
+    assert asked == ["Dl", "FBgn0000463"]
+    assert app.text_input(key="query").value == "Dl"
+    assert "Query: Dl \u2192 Cdk1 (FBgn0004106)" in texts(app.caption)
+    assert len(app.tabs) == 4
+    app.button(key="run").click().run()
+    assert asked[-1] == "FBgn0000463" and len(app.tabs) == 4
 
 
 def test_zero_ortholog_query(app):
@@ -226,6 +271,51 @@ def test_unresolved_and_missing_reference(monkeypatch, app, tmp_path):
     monkeypatch.setenv("WINGMAN_REFERENCE_DIR", str(tmp_path))
     submit(app, "Cdk1")
     assert len(app.tabs) == 0 and "download_reference.py" in app.error[0].value
+
+
+def test_advanced_options(monkeypatch, app, flybase_dir):
+    assert app.sidebar.expander[0].label == "Advanced"
+    assert app.checkbox(key="refresh").disabled  # the fixture app is offline
+    submit(app, "Cdk1", no_reference=True)
+    parameters = app.session_state["result"].metadata.parameters
+    assert (parameters["reference"], parameters["refresh"],
+            parameters["orthology_source"]) == ("N", "N", "api")
+    assert list(app.dataframe[0].value["seq_id"]) == CDK1_IDS[1:]
+    assert not app.warning  # leaving the reference out is not a failed reference
+    assert app.checkbox(key="no_reference").value is True  # the form keeps its values
+
+    # The bulk file: absent from the reference directory, then present (synthetic).
+    monkeypatch.setenv("WINGMAN_REFERENCE_DIR", str(flybase_dir))
+    monkeypatch.delenv("WINGMAN_FLYBASE_RELEASE")
+    submit(app, "Cdk1", orthologs_file=True, no_reference=False)
+    assert len(app.tabs) == 0 and len(app.error) == 1
+    assert "download_reference.py --orthology" in app.error[0].value
+    write_orthology_file(flybase_dir)
+    submit(app, "Cdk1")
+    source = app.session_state["result"].metadata.parameters["orthology_source"]
+    assert source.startswith("file ORTHOLOGY-ALLIANCE_COMBINED_99.tsv.gz")
+    ids = list(app.dataframe[0].value["seq_id"])  # the same genes, in the file's order
+    assert ids[0] == CDK1_IDS[0] and sorted(ids) == sorted(CDK1_IDS)
+    # The file is stringent only: choosing "all" turns the option off and disables it.
+    app.radio(key="stringency").set_value("all").run()
+    assert app.checkbox(key="orthologs_file").value is False
+    assert app.checkbox(key="orthologs_file").disabled
+
+
+def test_refresh_is_for_one_run(monkeypatch, app):
+    monkeypatch.delenv("WINGMAN_OFFLINE")
+    import wingman.pipeline as pipeline_module
+    cdk1 = offline("Cdk1")
+    seen = []
+    monkeypatch.setattr(pipeline_module, "run_pipeline",
+                        lambda query, options=None, progress=None: seen.append(options) or cdk1)
+    app.run()
+    assert not app.checkbox(key="refresh").disabled and not app.sidebar.caption
+    submit(app, "Cdk1", refresh=True)
+    assert seen[-1].refresh is True and seen[-1].offline is False
+    assert app.checkbox(key="refresh").value is False
+    submit(app, "Cdk1")
+    assert seen[-1].refresh is False and len(app.tabs) == 4
 
 
 def test_sidebar_options_reach_the_pipeline(app):
@@ -286,3 +376,30 @@ def test_app_settings_from_the_environment(monkeypatch, tmp_path):
         True, tmp_path, "fb_2026_03")
     monkeypatch.setenv("WINGMAN_OFFLINE", "0")
     assert app_settings().offline is False
+
+
+def test_pipeline_options_from_the_form(tmp_path):
+    settings = app_settings().__class__(offline=False, reference_dir=tmp_path,
+                                        flybase_release="fb_2026_03")
+    plain = pipeline_options(settings, species=["human", "yeast"])
+    assert plain == PipelineOptions(
+        species=(BY_TOKEN["human"], BY_TOKEN["yeast"]), reference_dir=tmp_path,
+        flybase_release="fb_2026_03")
+    full = pipeline_options(settings, species=["worm"], stringency="all", best_only=True,
+                            all_transcripts=True, refresh=True, orthologs_file=True,
+                            reference=False)
+    assert (full.stringency, full.best_only, full.all_transcripts, full.refresh,
+            full.orthology_source, full.reference, full.offline) == (
+        "all", True, True, True, "file", False, False)
+    offline_settings = app_settings().__class__(offline=True)
+    refused = pipeline_options(offline_settings, species=["human"], refresh=True)
+    assert (refused.offline, refused.refresh, refused.reference_dir) == (True, False, None)
+
+
+def test_choice_helpers():
+    choice = {"typed": "Dl", "fbgn": "FBgn0000463", "symbol": "Delta", "candidates": []}
+    assert summary.query_to_run("Dl", choice) == "FBgn0000463"
+    assert summary.query_to_run("dl", choice) == "dl"  # case-sensitive, like the resolver
+    assert summary.query_to_run("Dl", None) == "Dl"
+    assert summary.choice_applies(choice, "Dl") and not summary.choice_applies(None, "Dl")
+    assert summary.choice_label("Dl", "Delta", "FBgn0000463") == "Dl \u2192 Delta (FBgn0000463)"

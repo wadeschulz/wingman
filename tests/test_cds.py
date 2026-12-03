@@ -192,6 +192,61 @@ def test_unrecorded_transcript_is_a_cache_miss(offline_client):
         fetch_cds(offline_client, [selection_of("human", "ENSG01", "ENST00000000001")])
 
 
+def test_ncbi_partial_cds_on_real_records(offline_client):
+    """Partial X. tropicalis RefSeq mRNAs: the only marker is ``<`` or ``>`` in the location."""
+    expected = {
+        "XM_031893897.1": ("<1..516", ["cds_5prime_incomplete"]),
+        "XM_002938763.3": ("1..>900", ["cds_3prime_incomplete"]),
+        "XM_031906400.1": ("<1..>474", ["cds_5prime_incomplete", "cds_3prime_incomplete"]),
+    }
+    for accession, (location, _) in expected.items():
+        (header, _), = parse_fasta(ep.ncbi_cds_fasta(offline_client, accession).data)
+        assert f"[location={location}]" in header and "partial" not in header
+    choices = tuple(TranscriptChoice("ncbi", accession, None, None, "refseq_xm", 1)
+                    for accession in expected)
+    records = fetch_cds(offline_client, [
+        TranscriptSelection(mapping("xtropicalis", "1", "ncbi"), choices)])
+    for record, (location, names) in zip(records, expected.values(), strict=True):
+        assert_consistent(record)
+        source = [f.name for f in record.flags if f.detail == "flagged by source"]
+        assert source == names and record.alignable
+        assert all(f.severity == SEVERITY_WARN for f in record.flags if f.name in names)
+        assert len(record.cds) == int(location.split("..")[1].lstrip(">"))
+        assert record.choice.protein_id.startswith("XP_")
+    five, three, both = records
+    # The sequence itself shows the missing ends: no start codon, no stop codon.
+    assert five.cds[:3] != "ATG" and five.analysis.terminal_stop is not None
+    assert three.cds[:3] == "ATG" and three.analysis.terminal_stop is None
+    assert both.analysis.terminal_stop is None
+
+
+def test_ncbi_mitochondrial_cds_matches_ensembl(offline_client):
+    """MT-CO1 through NCBI: the genome's CDS record, under the mitochondrial code."""
+    genes = [("human", "4512", "ENSG00000198804"), ("mouse", "17708", "ENSMUSG00000064351"),
+             ("rat", "26195", "ENSRNOG00000034234"), ("yeast", "854598", "Q0045")]
+    identical = {}
+    for token, ncbi_id, ensembl_id in genes:
+        ncbi, ensembl = records_for(offline_client, [mapping(token, ncbi_id, "ncbi"),
+                                                     mapping(token, ensembl_id)])
+        assert_consistent(ncbi)
+        assert ncbi.choice.source == "ncbi" and ncbi.choice.seq_region.startswith("NC_")
+        assert ncbi.analysis.genetic_code == ensembl.analysis.genetic_code != 1
+        assert ncbi.choice.protein_id[:3] in ("YP_", "NP_")
+        assert all(f.severity == SEVERITY_INFO for f in ncbi.flags)
+        assert "*" not in ncbi.analysis.protein_display
+        # Same protein, apart from strain differences between the two genome records.
+        ours, theirs = ncbi.analysis.protein_display[1:], ensembl.source_protein[1:]
+        same = sum(a == b for a, b in zip(ours, theirs, strict=True))
+        assert same >= len(theirs) - 5
+        identical[token] = ours == theirs
+    assert identical["human"] and identical["yeast"]
+    # Under the standard code the same CDS would be mistranslated.
+    (selection,) = select_transcripts(offline_client, [mapping("human", "4512", "ncbi")])
+    wrong = replace(selection, choices=(replace(selection.choices[0], genetic_code=1),))
+    (record,) = fetch_cds(offline_client, [wrong])
+    assert "internal_stop" in {f.name for f in record.flags}
+
+
 # -------------------------------------------------------------------- mock transports
 
 
@@ -255,7 +310,7 @@ def test_ncbi_error_text_becomes_a_failure(tmp_path):
 def test_ncbi_partial_cds_and_multiple_cds(tmp_path):
     fasta = {
         "XM_000000001.1": ">lcl|XM_000000001.1_cds_XP_000000001.1_1 [protein_id=XP_000000001.1] "
-                          "[partial=5'] [location=<1..9] [gbkey=CDS]\nGGTAAATAA\n",
+                          "[location=<1..9] [gbkey=CDS]\nGGTAAATAA\n",
         "XM_000000002.1": ">lcl|XM_000000002.1_cds_XP_000000002.1_1 [protein_id=XP_000000002.1] "
                           "[location=1..>6] [gbkey=CDS]\nATGAAA\n",
         "NM_000000003.1": ">lcl|NM_000000003.1_cds_NP_1_1 [location=1..9]\nATGAAATAA\n"

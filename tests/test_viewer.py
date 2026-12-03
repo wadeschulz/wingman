@@ -8,9 +8,11 @@ import pytest
 
 from test_align import from_protein, gpx1, make_record, run
 from test_cli import run as run_cli
+from wingman import cli
 from wingman.align import align
 from wingman.viewer import RenderOptions, colors, render, render_document
-from wingman.viewer.render import MAX_SCROLL_CELLS, choose_layout, column_ranges
+from wingman.viewer.flags import html_options
+from wingman.viewer.render import MAX_SCROLL_CELLS, block_width, choose_layout, column_ranges
 from wingman.writers import write_alignment_html
 
 LAYOUTS = ("scroll", "wrapped", "windowed")
@@ -21,63 +23,76 @@ class Parsed(HTMLParser):
 
     ``rows`` is a list of dicts, one per ``div.wm-row`` in document order:
     ``kind`` (seq, ruler, cons, ident), ``seq`` (data-seq), ``classes``, ``name``,
-    ``badge`` (its title, or None), ``block`` (index) and ``cells``; a cell is a dict
-    with ``classes``, ``title``, ``nt`` and ``aa`` (None when that line is absent).
+    ``badge`` (its title, or None), ``block`` (index) and ``cells``. A cell is a ``<b>``
+    directly inside the row: a dict with ``classes``, ``title``, ``nt`` (the cell's own
+    text in a sequence row), ``aa`` (the text of its ``<i>``), ``aa_classes`` and ``text``
+    (the cell's own text in any other row). ``nt`` and ``aa`` are None when that line is
+    absent.
     """
 
     def __init__(self, text):
         super().__init__(convert_charrefs=True)
         self.rows, self.blocks, self.tags, self.scripts = [], [], [], 0
         self.view = None
-        self.stack = []  # the class sets of the open elements
+        self.stack = []  # (tag, role) of the open elements
         self.feed(text)
         self.close()
+
+    def roles(self):
+        return [role for _, role in self.stack]
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         classes = set((attrs.get("class") or "").split())
         self.tags.append((tag, attrs))
         self.scripts += tag == "script"
-        self.stack.append((tag, classes))
+        parent = self.stack[-1][1] if self.stack else None
+        role = None
         if "wm-view" in classes:
             self.view = attrs
         elif "wm-block" in classes:
             self.blocks.append((int(attrs["data-start"]), int(attrs["data-end"])))
         elif "wm-row" in classes:
+            role = "row"
             kind = next(k for k in ("seq", "ruler", "cons", "ident") if f"wm-{k}" in classes)
             self.rows.append({"kind": kind, "seq": attrs.get("data-seq"), "classes": classes,
                               "name": "", "name_title": None, "badge": None,
                               "block": len(self.blocks) - 1, "cells": []})
         elif "wm-name" in classes:
+            role = "name"
             self.rows[-1]["name_title"] = attrs.get("title")
         elif "wm-badge" in classes:
+            role = "badge"
             self.rows[-1]["badge"] = attrs.get("title")
-        elif "wm-c" in classes:
+        elif tag == "b" and parent == "row":
+            role = "cell"
             self.rows[-1]["cells"].append({"classes": classes, "title": attrs.get("title"),
                                            "nt": None, "aa": None, "aa_classes": set(),
                                            "text": ""})
-        elif "wm-n" in classes:
-            self.rows[-1]["cells"][-1]["nt"] = ""
-        elif "wm-a" in classes:
+        elif tag == "i" and parent == "cell":
+            role = "aa"
             self.rows[-1]["cells"][-1]["aa"] = ""
             self.rows[-1]["cells"][-1]["aa_classes"] = classes
+        self.stack.append((tag, role))
 
     def handle_endtag(self, tag):
         while self.stack and self.stack.pop()[0] != tag:
             pass
 
     def handle_data(self, data):
-        inside = [classes for _, classes in self.stack]
-        if any("wm-badge" in c for c in inside):
+        roles = self.roles()
+        if "badge" in roles:
             return
-        if any("wm-name" in c for c in inside):
+        if "name" in roles:
             self.rows[-1]["name"] += data
-        elif any("wm-n" in c for c in inside):
-            self.rows[-1]["cells"][-1]["nt"] += data
-        elif any("wm-a" in c for c in inside):
+        elif "aa" in roles:
             self.rows[-1]["cells"][-1]["aa"] += data
-        elif any("wm-c" in c for c in inside):
-            self.rows[-1]["cells"][-1]["text"] += data
+        elif "cell" in roles:  # the cell's own text, or a coloured base inside it
+            cell = self.rows[-1]["cells"][-1]
+            if self.rows[-1]["kind"] == "seq":
+                cell["nt"] = (cell["nt"] or "") + data
+            else:
+                cell["text"] += data
 
     def sequence(self, seq_id, line):
         """One row's cells joined across blocks: ``line`` is "nt" or "aa"."""
@@ -166,7 +181,7 @@ def test_output_is_self_contained_and_prefixed(cdk1):
                                       compare="differences"))
     parsed = Parsed(text)
     assert text.startswith("<style>") and parsed.scripts == 0
-    assert {tag for tag, _ in parsed.tags} <= {"style", "div", "span", "p", "i"}
+    assert {tag for tag, _ in parsed.tags} <= {"style", "div", "span", "p", "b", "i", "u"}
     for _, attrs in parsed.tags:
         assert set(attrs) <= {"class", "title", "data-seq", "data-start", "data-end",
                               "data-layout"}
@@ -236,7 +251,7 @@ def test_differences_against_the_reference(cdk1, level):
             match = same_codon if level == "codon" else same_aa
             if match:
                 assert (cell["nt"], cell["aa"]) == ("...", ".")
-                assert not cell["aa_classes"] - {"wm-a"}
+                assert not cell["aa_classes"]
                 dotted += 1
             else:
                 assert (cell["nt"], cell["aa"]) == (model.codon, model.aa_display)
@@ -258,7 +273,7 @@ def test_colour_schemes(cdk1, scheme):
     assert (".wm-rK{" in text) == (scheme != "none")
     row = cdk1.rows[0]
     column = next(i for i, cell in enumerate(row.cells) if cell.pos == 1)
-    assert Parsed(text).cells(row.seq_id)[column]["aa_classes"] == {"wm-a", "wm-rM"}
+    assert Parsed(text).cells(row.seq_id)[column]["aa_classes"] == {"wm-rM"}
     assert ".wm-rstop{" in text  # an internal stop is marked in every scheme
 
 
@@ -276,8 +291,8 @@ def test_categorical_schemes_keep_groups_apart():
 def test_nucleotide_colours_are_optional(cdk1):
     plain = render(cdk1)
     coloured = render(cdk1, RenderOptions(nucleotide_colours=True))
-    assert "<i " not in plain and ".wm-nA{" not in plain
-    assert '<i class="wm-nA">A</i>' in coloured and ".wm-nT{" in coloured
+    assert "<u" not in plain and ".wm-nA{" not in plain
+    assert '<u class="wm-nA">A</u>' in coloured and ".wm-nT{" in coloured
     parsed = Parsed(coloured)
     assert parsed.sequence(cdk1.rows[3].seq_id, "nt") == cdk1.rows[3].codons_aligned
     for colour in colors.NUCLEOTIDES.values():
@@ -350,7 +365,7 @@ def test_qc_badge_has_text_and_a_tooltip():
     assert by_seq[stop.seq_id]["name"] == "mouse stop"  # the badge text is separate
     assert ">QC</span>" in render(align([clean, stop], "msa"))
     stops = [cell for cell in parsed.cells(stop.seq_id) if cell["aa"] == "*"]
-    assert len(stops) == 1 and stops[0]["aa_classes"] == {"wm-a", "wm-rstop"}
+    assert len(stops) == 1 and stops[0]["aa_classes"] == {"wm-rstop"}
     assert "| stop | TAG |" in stops[0]["title"]
     sec = [cell for cell in parsed.cells(gpx1().seq_id) if cell["aa"] == "U"]
     assert len(sec) == 1 and "Sec (U) | TGA" in sec[0]["title"]
@@ -407,3 +422,109 @@ def test_cli_html(tmp_path, capsys):
     # One alignable sequence: no alignment, so no page either.
     assert run_cli("rpr", "--align", "msa", "--html", out=tmp_path) == 0
     assert not list(tmp_path.glob("FBgn0011706*alignment*"))
+
+
+def options_for(*flags):
+    parser = cli.build_parser()
+    return html_options(parser, parser.parse_args(["Cdk1", "--align", "msa", *flags]))
+
+
+def test_html_flags_build_render_options(capsys):
+    assert options_for() is None
+    assert options_for("--html") == RenderOptions(layout="wrapped")
+    assert options_for(
+        "--html", "--html-layout", "scroll", "--html-rows", "aa", "--html-compare",
+        "differences", "--html-level", "codon", "--html-scheme", "colorblind",
+        "--html-nt-colors", "--html-highlight", "80",
+    ) == RenderOptions(layout="scroll", rows_shown="aa", compare="differences",
+                       difference_level="codon", scheme="colorblind",
+                       nucleotide_colours=True, identity_threshold=0.8)
+    assert options_for("--html", "--html-wrap", "60") == RenderOptions(
+        layout="wrapped", wrap_width=60)
+    assert options_for("--html", "--html-window", "101", "40") == RenderOptions(
+        layout="windowed", window_start=101, window_width=40)
+    assert options_for("--html", "--html-highlight", "0").identity_threshold == 0
+    # A display flag without --html is a usage error that names the flag.
+    with pytest.raises(SystemExit) as error:
+        options_for("--html-scheme", "none", "--html-rows", "aa")
+    assert error.value.code == 2
+    assert "--html-rows, --html-scheme need --html" in capsys.readouterr().err
+
+
+def test_cli_html_display_flags(tmp_path, cdk1):
+    assert run_cli("Cdk1", "--align", "msa", "--html", "--html-layout", "scroll",
+                   "--html-scheme", "none", "--html-compare", "differences",
+                   "--html-level", "codon", "--html-nt-colours", "--html-highlight", "75",
+                   out=tmp_path) == 0
+    page = (tmp_path / "FBgn0004106_alignment.html").read_text(encoding="utf-8")
+    assert page == render_document(
+        cdk1, RenderOptions(layout="scroll", scheme="none", compare="differences",
+                            difference_level="codon", nucleotide_colours=True,
+                            identity_threshold=0.75),
+        "Cdk1 (FBgn0004106): multiple codon alignment")
+    parsed = Parsed(page)
+    assert parsed.view["data-layout"] == "scroll" and parsed.blocks == [(1, 336)]
+    assert ".wm-rK{" not in page and ".wm-nA{" in page
+    assert "..." in parsed.sequence(cdk1.rows[1].seq_id, "nt")
+    assert any("wm-h" in cell["classes"] for cell in parsed.cells(cdk1.rows[0].seq_id))
+
+    assert run_cli("Cdk1", "--align", "pairwise", "--html", "--html-rows", "aa",
+                   "--html-wrap", "60", out=tmp_path) == 0
+    name = "FBgn0004106_Dmel_FBtr0080051_vs_Hsap_ENST00000395284_alignment.html"
+    parsed = Parsed((tmp_path / name).read_text(encoding="utf-8"))
+    assert parsed.blocks[0] == (1, 60) and parsed.view["data-layout"] == "wrapped"
+    assert all(cell["nt"] is None for cell in parsed.cells("Dmel_FBtr0080051"))
+
+
+# ------------------------------------------------------------------- size and printing
+
+
+def test_cell_markup_stays_small(cdk1):
+    """A guard on the HTML size: the app sends the whole view on every display change."""
+    cells = len(cdk1.rows) * cdk1.n_columns
+    sizes = {}
+    for rows_shown in ("both", "aa", "nt"):
+        text = render(cdk1, RenderOptions(layout="scroll", rows_shown=rows_shown))
+        sizes[rows_shown] = len(text.encode("utf-8")) / cells
+        # One element per cell, plus one for the amino acid; no element for the codon.
+        elements = sum(len(row["cells"]) for row in Parsed(text).rows if row["kind"] == "seq")
+        assert elements == cells
+        assert text.count("<i") == (0 if rows_shown == "nt" else cells + cdk1.n_columns)
+    assert sizes["both"] < 150 and sizes["aa"] < 150 and sizes["nt"] < 135  # was 208
+    human = cdk1.rows[1]
+    column = next(i for i, cell in enumerate(human.cells) if cell.pos == 1)
+    assert ('<b title="human CDK1 | HGNC:1722 | ENST00000395284 | Met (M) | ATG | column '
+            f'{column + 1} | codon 1">ATG<i class="wm-rM">M</i></b>') in render(cdk1)
+    # The identity bar is one element per column: a class for its height, and a tooltip.
+    bars = [cell for row in Parsed(render(cdk1)).rows if row["kind"] == "ident"
+            for cell in row["cells"]]
+    full = cdk1.columns.identity.index(1.0)
+    assert "wm-b10" in bars[full]["classes"] and ".wm-b10{border-bottom-width:14.0px}" in \
+        render(cdk1)
+
+
+def test_print_rules_fit_the_block_to_the_paper(cdk1):
+    def print_rules(options=None):
+        text = render_document(cdk1, options)
+        head = text[:text.index("</head>")]
+        return head[head.index("@page"):]
+
+    default = print_rules()
+    # Selectors start with "body" so they beat the fragment's own rules, which come later.
+    assert "body .wm-block{break-inside:avoid" in default
+    assert "body .wm-scroll{overflow:visible" in default
+    assert "print-color-adjust:exact" in default and "@page{size:portrait;margin:10mm}" in default
+    # 30 codons and the names are 127 characters: too wide for a page at 13px.
+    assert block_width(cdk1, RenderOptions(layout="wrapped")) == pytest.approx(16 + 3 + 30 * 3.6)
+    size = float(re.search(r"font-size:([\d.]+)px", default).group(1))
+    assert 8 <= size < 13
+    assert block_width(cdk1, RenderOptions(layout="wrapped")) * 0.62 * size <= 718
+    # Narrow blocks keep the screen size; blocks too wide for portrait turn the page.
+    assert "font-size:13px" in print_rules(RenderOptions(layout="wrapped", rows_shown="aa"))
+    wide = print_rules(RenderOptions(layout="wrapped", wrap_width=60))
+    assert "@page{size:landscape;" in wide
+    size = float(re.search(r"font-size:([\d.]+)px", wide).group(1))
+    assert block_width(cdk1, RenderOptions(layout="wrapped", wrap_width=60)) * 0.62 * size <= 980
+    assert "font-size:6px" in print_rules(RenderOptions(layout="scroll"))  # the floor
+    assert "@page" in render_document(align([], "msa"))
+    assert "@page" not in render(cdk1) and "@media" not in render(cdk1)

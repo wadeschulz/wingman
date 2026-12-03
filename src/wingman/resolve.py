@@ -196,7 +196,9 @@ def _from_alliance(query: str, text: str, tables: FlyBaseTables,
     whose symbol matches only case-insensitively is therefore never accepted,
     even when the query is also one of its synonyms.
     """
-    result = endpoints.alliance_search(client, text)
+    fbgn_query = FBGN.fullmatch(text)
+    wanted = "FBgn" + fbgn_query.group(1)[4:] if fbgn_query else None
+    result = endpoints.alliance_search(client, wanted or text)  # an FBgn without "FB:"
     if not result.ok:
         return None
     hits: dict[str, tuple[str, list[str]]] = {}
@@ -209,8 +211,8 @@ def _from_alliance(query: str, text: str, tables: FlyBaseTables,
         return ResolvedGene(query, fbgn, hits[fbgn][0], tables.annotation_ids.get(fbgn),
                             matched_by, "alliance_search")
 
-    if (m := FBGN.fullmatch(text)) and (fbgn := "FBgn" + m.group(1)[4:]) in hits:
-        return gene(fbgn, "fbgn")
+    if wanted is not None:  # an ID is matched as an ID or not at all
+        return gene(wanted, "fbgn") if wanted in hits else None
     exact = [g for g, (symbol, _) in hits.items() if symbol == text]
     if len(exact) == 1:
         return gene(exact[0], "symbol")

@@ -8,7 +8,7 @@ wingman: a Python tool that takes a *D. melanogaster* gene symbol, fetches ortho
 
 ## Status
 
-Phases 0–4 are complete (Phase 0 findings in `PHASE0.md`). The fetch pipeline works end to end offline: `resolve`, `orthologs`, `idmap`, `transcripts`, `cds`, `qc`, `writers`, `pipeline.run_pipeline`, and the `wingman` CLI with batch mode; `models.py` is the contract between stages. Also in place: `wingman.http` (limiter, retries, SQLite cache, offline mode), `wingman.endpoints` (one function per remote endpoint; owns URLs and cache keys), `wingman.species`, `wingman.reference`, `wingman.config`, the recorded offline cache in `tests/fixtures/http/`, and `requirements.lock`. Alignment (Phase 2) is in `wingman.align`: `align(records, mode, params, pair=)` returns a `CodonAlignment` for `msa` (pyfamsa) or `pairwise` (Biopython), with column and pairwise statistics; `writers.write_alignment` and the CLI `--align` / `--pair` flags write the aligned FASTA files. The codon viewer (Phase 3) is in `wingman.viewer`: `render(alignment, RenderOptions)` returns an HTML fragment with inline CSS and no JavaScript, `render_document` a standalone page; `writers.write_alignment_html` and the CLI `--html` flag write it. The Streamlit app (Phase 4) is `app/streamlit_app.py`, with its Streamlit-free helpers in `wingman.summary` and its settings in `wingman.config.app_settings()` (`WINGMAN_OFFLINE`, `WINGMAN_REFERENCE_DIR`, `WINGMAN_FLYBASE_RELEASE`). Phases 5–7 are optional; the next required step is Phase 8 (polish) in `SPEC.md` section 8, on a new branch once `phase-4-app` is merged. `TODO.md` holds open items outside the phase plan. All decisions in section 9 are settled.
+Phases 0–4 are complete (Phase 0 findings in `PHASE0.md`). The fetch pipeline works end to end offline: `resolve`, `orthologs`, `idmap`, `transcripts`, `cds`, `qc`, `writers`, `pipeline.run_pipeline`, and the `wingman` CLI with batch mode; `models.py` is the contract between stages. Also in place: `wingman.http` (limiter, retries, SQLite cache, offline mode), `wingman.endpoints` (one function per remote endpoint; owns URLs and cache keys), `wingman.species`, `wingman.reference`, `wingman.config`, the recorded offline cache in `tests/fixtures/http/`, and `requirements.lock`. Alignment (Phase 2) is in `wingman.align`: `align(records, mode, params, pair=)` returns a `CodonAlignment` for `msa` (pyfamsa) or `pairwise` (Biopython), with column and pairwise statistics; `writers.write_alignment` and the CLI `--align` / `--pair` flags write the aligned FASTA files. The codon viewer (Phase 3) is in `wingman.viewer`: `render(alignment, RenderOptions)` returns an HTML fragment with inline CSS and no JavaScript, `render_document` a standalone page; `writers.write_alignment_html` and the CLI `--html` flag write it. The Streamlit app (Phase 4) is `app/streamlit_app.py`, with its Streamlit-free helpers in `wingman.summary` and its settings in `wingman.config.app_settings()` (`WINGMAN_OFFLINE`, `WINGMAN_REFERENCE_DIR`, `WINGMAN_FLYBASE_RELEASE`). The gaps each phase left were then worked through on `todo-gaps` (NCBI transcript choice and mitochondrial genes, the reference-directory default, a low-coverage warning, aligner and `--html-*` flags, smaller viewer HTML, print rules, the app's Advanced options); what remains is in `TODO.md`. Phases 5–7 are optional; the next required step is Phase 8 (polish) in `SPEC.md` section 8. `TODO.md` holds open items outside the phase plan. All decisions in section 9 are settled.
 
 The project is named **wingman**. The package lives at `src/wingman/`. The logo SVGs are tracked in `assets/`; `python scripts/generate_logo.py` regenerates them (deterministic output).
 
@@ -19,7 +19,7 @@ conda env create -f environment.yml
 conda activate wingman
 ```
 
-Reference files (FlyBase symbol tables) are not in the repository. Download them into `data/` once; the script skips files that are already there:
+Reference files (FlyBase symbol tables) are not in the repository. Download them once; the script skips files that are already there. The reference directory is `--reference-dir` / `--dir`, else `WINGMAN_REFERENCE_DIR`, else `./data` if it exists (the case in a checkout), else the per-user data directory; `python -m wingman.reference` is the same command for an installed copy:
 
 ```
 python scripts/download_reference.py              # add --orthology for the Alliance bulk file, --update for a newer release
@@ -33,10 +33,13 @@ wingman Cdk1 --out out/                              # live; add --offline to us
 wingman --batch queries.txt --out out/
 wingman Cdk1 --align msa --html --out out/           # also writes the protein and codon alignments, and the HTML page
 wingman Cdk1 --align pairwise --pair Dmel_FBtr0080051 Hsap_ENST00000395284 --out out/
+wingman tin --align pairwise --gap-open 12 --gap-extend 1 --out out/
+wingman Cdk1 --align msa --html --html-scheme colorblind --html-highlight 80 --out out/
 wingman --batch queries.txt --orthologs file --out out/   # ortholog list from the bulk file (download_reference.py --orthology)
 WINGMAN_CACHE_DIR=tests/fixtures/http wingman Cdk1 --offline --flybase-release fb_2026_03 --out data/run
 python scripts/record_fixtures.py                    # live; re-record after changing any request
 streamlit run app/streamlit_app.py                   # the app; WINGMAN_OFFLINE=1 to use only the cache
+pytest -m emboss                                     # needle comparison; needs EMBOSS on PATH (not a dependency)
 ```
 
 Planned, valid once the phases that create them are done:
@@ -49,7 +52,7 @@ pytest -m live               # live API contract tests, on demand only
 
 - `src/wingman/`: the package. `pyproject.toml` is the single dependency list; `environment.yml` installs from it.
 - `data/`: generated inputs, outputs, and downloaded reference files (the FlyBase tables, the offline orthology file). Contents are git-ignored; write run outputs here, not in the repository root. Never commit reference files, trimmed or whole; the pipeline and tests read them from here and never download them. Whole-pipeline tests are pinned to FlyBase release `fb_2026_03` (`download_reference.py --release fb_2026_03`).
-- `.env`: optional local settings (`NCBI_API_KEY`, `NCBI_EMAIL`, `WINGMAN_CACHE_DIR`), git-ignored; `.env.example` is the tracked template. Never read, print, or commit `.env` values. Entry points call `wingman.config.load_env()`; library code reads `os.environ`.
+- `.env`: optional local settings (`NCBI_API_KEY`, `NCBI_EMAIL`, `WINGMAN_CACHE_DIR`, `WINGMAN_REFERENCE_DIR`, and the app's `WINGMAN_OFFLINE` and `WINGMAN_FLYBASE_RELEASE`), git-ignored; `.env.example` is the tracked template. Never read, print, or commit `.env` values. Entry points call `wingman.config.load_env()`; library code reads `os.environ`.
 - `scripts/`: thin command-line wrappers around the package (`download_reference.py`) and the standalone `generate_logo.py`.
 - `assets/`: tracked logos for the app and the README. `generate_logo.py --png` renders `social-preview.png` with headless Firefox; do not use cairosvg, which drops the logo's SVG filters.
 - `tests/fixtures/`: tracked. `http/http_cache.sqlite` is the offline cache the tests read (use the `offline_client` fixture in `tests/conftest.py`). `alliance/` and `ensembl/` hold raw API responses from the spec review (see its `README.md`).
@@ -69,10 +72,14 @@ pytest -m live               # live API contract tests, on demand only
 
 - Alliance search needs `category=gene_search_result`; orthologs are at `/api/gene/{curie}/orthologs` with `filter.stringency` and `limit=1000`. IDs must be CURIEs (`FB:FBgn0004110`).
 - Test genes: `Cdk1` (FBgn0004106) is the primary one, with exactly one stringent ortholog in each of the seven species. `tin` is the one-to-many case with no yeast ortholog.
+- `endos` (FBgn0061515) is the two-genes-one-transcript case (rat Arpp19 and LOC100360828).
 - `rpr` (FBgn0011706) is the zero-ortholog gene. A zero-result Alliance ortholog response has no `results` key.
 - Remote calls go through `wingman.endpoints`; do not build URLs or cache keys in stage code. After adding or changing a request, re-record with `python scripts/record_fixtures.py` (live, about 4 minutes from empty).
 - Ensembl proteins show `M` for an alternative start codon (`GTG`, `ATT`); compare translations from residue 2. Worm mitochondrial seq region is `MtDNA`.
 - NCBI `elink` returns UIDs (use `esummary` for the accession); `efetch` reports a bad ID as `Error:` text in a 200.
+- NCBI partial CDSs are marked only by `<` / `>` in `[location=]`; there is no `[partial=]` tag. MANE Select is a nuccore keyword (`esearch`), not an `esummary` field.
+- Mitochondrial genes have no RefSeq mRNA. Nuccore `esummary.geneticcode` is always the nuclear code; use gene `esummary.geneticsource`.
+- Ensembl REST has no partial-CDS tags (`cds_start_NF` / `cds_end_NF`) in `/lookup` or `/overlap`.
 - Symbol matching is case-sensitive: `Dl` ≠ `dl`, `h` ≠ `H`. `Dl` and `h` are each a synonym of two genes and must stay ambiguous. A current symbol beats a secondary annotation ID.
 - The Alliance bulk orthology file: its `md5Sum` is of the decompressed content; it is stringent-only and can lag the site. `--orthologs file` uses it for stage 2 only; it does not make a run offline.
 - Read the manifest with `writers.read_manifest`, never pandas `comment="#"`.
@@ -82,11 +89,14 @@ pytest -m live               # live API contract tests, on demand only
 - Genetic code is per sequence (mitochondrial tables 2, 3, 5). Never hard-code table 1.
 - Aligner input is the 20 residues plus `X`; never pass `-`, `U`, or an empty sequence to pyfamsa.
 - Biopython pairwise: scores are negative, `end_gap_score=0`, take `alignments[0]` and never call `len()` on the result.
+- pyfamsa guide trees are `upgma`, `sl`, `slink`, `nj` only. CLI `--gap-open` / `--gap-extend` are positive penalties; `AlignParams` holds negative scores.
+- The low-coverage warning fires when both coverages are below 0.5, not either: real orthologs can have one low coverage (fly `tin` vs mouse Zfhx4: 0.09).
 - Pairwise identity has two denominators: alignment length (the headline) and aligned columns (the low-identity warning, below 30%). Fly `tin` vs human NKX2-5 is 18% and 37%; pairwise and MSA agree for that pair only inside the homeodomain.
 - `align()` leaves out records with no complete codon and same-gene transcripts with an identical CDS; they are listed in `CodonAlignment.excluded`. Degap aligned codons cell-wise (`---`), never character-wise.
-- Viewer HTML: every class is prefixed `wm-`, every interpolated value goes through `html.escape`, no JavaScript and no external URLs. Tests parse the HTML back into codons (`tests/test_viewer.py`); keep `data-seq`, `data-start`, `data-end`, `wm-c`, `wm-n`, `wm-a` stable.
+- Viewer HTML: every class is prefixed `wm-`, every interpolated value goes through `html.escape`, no JavaScript and no external URLs. A codon cell is a bare `<b>` (codon text) holding an `<i>` (amino acid) directly inside `div.wm-row`; there is no per-cell class. Read rendered HTML through `Parsed` in `tests/test_viewer.py`; keep `data-seq`, `data-start`, `data-end`, `data-layout` stable. Print rules in `render_document` need the `body` prefix to beat the fragment's later `<style>`.
 - Headless Firefox here cannot read or write under `/tmp`; screenshot files inside the repository's `data/`.
-- Streamlit widget values are lost when a widget is not drawn (closed lazy tab) or is redrawn disabled; the app re-assigns every key in `DEFAULTS` through `st.session_state` at the top of each run. Add new widget keys to `DEFAULTS`.
+- Streamlit widget values are lost when a widget is not drawn (closed lazy tab) or is redrawn disabled; the app re-assigns every key in `DEFAULTS` through `st.session_state` at the top of each run. Add new widget keys to `DEFAULTS`. A widget that must reset after a run (`refresh`) is reset in the Run button's callback, not after the widget is drawn.
+- `st.status`: pass `expanded=True` on every `update()`, or the box closes and its lines are hidden.
 - `AppTest`: open a tab with `app.session_state["tab"] = "Alignment"`; select rows with `app.session_state[f"rows_{run_id}"] = {"selection": {"rows": [...]}}`; read the codon view from `app.get("html")[0].proto.body`.
 - A real-browser check without Selenium: `geckodriver` is installed and speaks WebDriver over HTTP.
 - Streamlit: `st.html` for the codon view, `st.iframe` for anything with JavaScript. `st.components.v1.html` is deprecated.

@@ -2,6 +2,7 @@
 
 import gzip
 import hashlib
+from pathlib import Path
 
 import httpx
 import pytest
@@ -112,3 +113,63 @@ def test_release_pin(tmp_path):
         flybase_tables(tmp_path, "fb_2025_01")
     with pytest.raises(ReferenceError, match="look like"):
         run(tmp_path, [], release="FB2026_02")
+
+
+# ------------------------------------------------------------- the reference directory
+
+
+def test_reference_dir_order(tmp_path, monkeypatch):
+    """An explicit path, then WINGMAN_REFERENCE_DIR, then ./data, then the user directory."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("WINGMAN_REFERENCE_DIR", raising=False)
+    monkeypatch.setattr(reference.platformdirs, "user_data_dir",
+                        lambda name: str(tmp_path / "user" / name))
+    assert reference.resolve_reference_dir() == tmp_path / "user" / "wingman"
+    (tmp_path / "data").mkdir()
+    assert reference.resolve_reference_dir() == Path("data")
+    monkeypatch.setenv("WINGMAN_REFERENCE_DIR", str(tmp_path / "env"))
+    assert reference.resolve_reference_dir() == tmp_path / "env"
+    assert reference.resolve_reference_dir(tmp_path / "given") == tmp_path / "given"
+    assert reference.resolve_reference_dir("given") == Path("given")
+    monkeypatch.setenv("WINGMAN_REFERENCE_DIR", "  ")  # empty counts as unset
+    assert reference.resolve_reference_dir() == Path("data")
+    (tmp_path / "data").rmdir()
+    (tmp_path / "data").write_text("a file, not a directory")
+    assert reference.resolve_reference_dir() == tmp_path / "user" / "wingman"
+
+
+def test_missing_message_names_the_directory_the_download_needs(tmp_path, monkeypatch):
+    """The suggested command must put the files where they were looked for."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("WINGMAN_REFERENCE_DIR", raising=False)
+    elsewhere = tmp_path / "elsewhere"
+    with pytest.raises(ReferenceMissing) as explicit:
+        flybase_tables(elsewhere, "fb_2026_03")
+    assert str(explicit.value).endswith(
+        f"not found in {elsewhere}. "
+        f"Run: python scripts/download_reference.py --release fb_2026_03 --dir {elsewhere}")
+    monkeypatch.setenv("WINGMAN_REFERENCE_DIR", str(elsewhere))
+    with pytest.raises(ReferenceMissing) as default:  # the command finds it by itself
+        flybase_tables(reference.resolve_reference_dir())
+    assert str(default.value).endswith(
+        f"not found in {elsewhere}. Run: python scripts/download_reference.py")
+    with pytest.raises(ReferenceMissing, match=r"--orthology$"):
+        reference.orthology_file(reference.resolve_reference_dir())
+
+
+def test_download_command_uses_the_shared_default(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("WINGMAN_REFERENCE_DIR", str(tmp_path / "env"))
+    seen = []
+
+    def fake(directory, **kw):
+        seen.append((directory, kw["orthology"], kw["release"]))
+        return [reference.ReferenceFile("fb_synonym", directory / "x.tsv.gz", "fb_2026_03", False)]
+
+    monkeypatch.setattr(reference, "ensure_reference", fake)
+    assert reference.main([]) == 0
+    assert reference.main(["--dir", str(tmp_path / "given"), "--orthology"]) == 0
+    assert seen == [(tmp_path / "env", False, None), (tmp_path / "given", True, None)]
+    assert f"reference directory: {tmp_path / 'env'}" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        reference.main(["--release", "fb_2026_03", "--update"])

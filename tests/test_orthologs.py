@@ -6,7 +6,8 @@ import httpx
 import pytest
 
 from orthology_file import write_orthology_file
-from wingman.http import Client, HttpError, RateLimiter
+from wingman import endpoints as ep
+from wingman.http import CacheMiss, Client, HttpError, RateLimiter
 from wingman.orthologs import fetch_orthologs, load_orthology_file, orthologs_from_file
 from wingman.reference import ReferenceError, ReferenceMissing, orthology_file
 from wingman.species import BY_TOKEN, ORTHOLOG_SPECIES
@@ -149,6 +150,34 @@ def test_unknown_stringency_is_rejected_before_any_request(offline_client):
     with pytest.raises(ValueError, match="stringency"):
         fetch_orthologs(offline_client, CDK1, stringency="moderate")
     assert offline_client.log == []
+
+
+def test_paging_on_real_pages(offline_client):
+    """Cdk1's seven orthologs recorded in pages of three: pages count from 1, keep the
+    single-page order, and a page past the end has no ``results`` key."""
+    whole = ep.alliance_orthologs(offline_client, f"FB:{CDK1}").data
+    pages = [ep.alliance_orthologs(offline_client, f"FB:{CDK1}", "stringent", page, 3).data
+             for page in (1, 2, 3)]
+    assert [(p["total"], p["returnedRecords"]) for p in pages] == [(7, 3), (7, 3), (7, 1)]
+    paged = [r for p in pages for r in p["results"]]
+    assert ([r["geneToGeneOrthologyGenerated"]["objectGene"]["primaryExternalId"] for r in paged]
+            == [r["geneToGeneOrthologyGenerated"]["objectGene"]["primaryExternalId"]
+                for r in whole["results"]])
+    assert fetch_orthologs(offline_client, CDK1, page_size=3) == fetch_orthologs(
+        offline_client, CDK1)
+    with pytest.raises(CacheMiss):  # three pages were enough: a fourth was never requested
+        ep.alliance_orthologs(offline_client, f"FB:{CDK1}", "stringent", 4, 3)
+
+
+def test_unknown_gene_on_the_real_response(offline_client):
+    """The Alliance answers an unknown gene's orthologs with 200 and total 0, like a gene
+    that has none; only the gene record (HTTP 400) tells them apart."""
+    orthologs = ep.alliance_orthologs(offline_client, "FB:FBgn9999999")
+    assert orthologs.ok and orthologs.data["total"] == 0 and "results" not in orthologs.data
+    gene = ep.alliance_gene(offline_client, "FB:FBgn9999999")
+    assert (gene.ok, gene.reason) == (False, "http_400")
+    with pytest.raises(ValueError, match="no gene FB:FBgn9999999"):
+        fetch_orthologs(offline_client, "FBgn9999999")
 
 
 # ---------------------------------------------------------------------- mock transports

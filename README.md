@@ -32,13 +32,13 @@ This installs the package in editable mode with its dependencies from `pyproject
 
 ### Reference files
 
-Symbol resolution uses two FlyBase tables (about 12 MB). They are not in the repository. Download them once into `data/`:
+Symbol resolution uses two FlyBase tables (about 12 MB). They are not in the repository. Download them once:
 
 ```
 python scripts/download_reference.py
 ```
 
-The script skips files that are already there. Options:
+The script skips files that are already there. Files go to the reference directory, which `wingman` and the app read too: `WINGMAN_REFERENCE_DIR` if it is set, else `./data` if that directory exists (as it does in a checkout), else your per-user data directory. The script prints the directory it uses. For an installed copy without the repository, `python -m wingman.reference` is the same command. Options:
 
 | Option | Effect |
 |---|---|
@@ -46,11 +46,11 @@ The script skips files that are already there. Options:
 | `--release fb_2026_03` | Download a specific FlyBase release instead of the current one |
 | `--orthology` | Also download the Alliance bulk orthology file (15 MB), used by `wingman --orthologs file` |
 | `--force` | Download again even if the file is present |
-| `--dir DIR` | Write somewhere other than `data/` |
+| `--dir DIR` | Write to this directory instead |
 
 ### Optional settings
 
-To use NCBI credentials or move the HTTP cache, copy `.env.example` to `.env` and uncomment the lines you need. `.env` is git-ignored, and variables set in your shell take precedence over it.
+To use NCBI credentials, or to move the HTTP cache or the reference directory, copy `.env.example` to `.env` and uncomment the lines you need. `.env` is git-ignored, and variables set in your shell take precedence over it.
 
 ## Tests
 
@@ -58,7 +58,7 @@ To use NCBI credentials or move the HTTP cache, copy `.env.example` to `.env` an
 pytest
 ```
 
-Tests never touch the network: they read a recorded cache in `tests/fixtures/http/`. The whole-pipeline tests also need the FlyBase tables for the release the cache was recorded against: `python scripts/download_reference.py --release fb_2026_03`. Live API checks will be marked `live` and run only on request with `pytest -m live`.
+Tests never touch the network: they read a recorded cache in `tests/fixtures/http/`. The whole-pipeline tests also need the FlyBase tables for the release the cache was recorded against: `python scripts/download_reference.py --release fb_2026_03`. Live API checks will be marked `live` and run only on request with `pytest -m live`. `pytest -m emboss` compares the pairwise alignments with EMBOSS needle, column by column; it needs `needle` on the PATH (EMBOSS is not a dependency).
 
 ## Usage
 
@@ -86,7 +86,9 @@ Common options:
 | `--no-reference` | Leave out the fly CDS |
 | `--align msa` | Also align all sequences (proteins with FAMSA, back-translated to codons) |
 | `--align pairwise` | Also align two sequences (Biopython, BLOSUM62): the fly sequence and the first ortholog, or the two named with `--pair SEQID_A SEQID_B` |
-| `--html` | With `--align`, also write the alignment as a standalone HTML page (no JavaScript; opens in any browser) |
+| `--html` | With `--align`, also write the alignment as a standalone HTML page (no JavaScript; opens in any browser and prints with blocks kept whole) |
+| `--html-scheme`, `--html-compare differences`, `--html-highlight 80`, … | Display options for the page: layout, rows shown, colours, differences from the fly sequence, highlighting of conserved columns (`wingman --help` lists them) |
+| `--guide-tree`, `--gap-open`, `--gap-extend` | Aligner settings: the FAMSA guide tree for `msa`; gap penalties for `pairwise` (defaults 10 and 0.5, as in EMBOSS needle) |
 | `--batch FILE` | One query per line; writes `batch_summary.tsv` and continues past bad queries |
 | `--offline` / `--refresh` | Use only cached responses / ignore the cache |
 
@@ -100,7 +102,7 @@ If a symbol has more than one meaning (`Dl`, `h`), `wingman` lists the candidate
 streamlit run app/streamlit_app.py
 ```
 
-Enter a gene in the sidebar, choose the species and the orthology filter, and press **Run**. The *Orthologs* tab lists what was found; tick or untick rows to choose the sequences to align. The *Alignment* tab shows the codon alignment (multiple or pairwise) with display controls, *Downloads* has the FASTA files, the manifest, and a standalone HTML page of the alignment, and *Run info* has the data releases, QC flags, and the log. If a symbol has more than one meaning, the app lists the candidates to pick from.
+Enter a gene in the sidebar, choose the species and the orthology filter, and press **Run**. The *Orthologs* tab lists what was found; tick or untick rows to choose the sequences to align. The *Alignment* tab shows the codon alignment (multiple or pairwise) with display controls, *Downloads* has the FASTA files, the manifest, and a standalone HTML page of the alignment, and *Run info* has the data releases, QC flags, and the log. If a symbol has more than one meaning, the app lists the candidates to pick from. *Advanced* in the sidebar can ignore the cache for one run, take the ortholog list from the bulk file, or leave out the fly sequence.
 
 The app reads its settings from the environment or `.env` (see `.env.example`): `WINGMAN_OFFLINE=1` uses only cached responses, and `WINGMAN_REFERENCE_DIR` and `WINGMAN_FLYBASE_RELEASE` say where the FlyBase tables are and which release to use.
 

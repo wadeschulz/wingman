@@ -16,6 +16,11 @@ MIN_OCCUPANCY = 0.5  # below this a column has no consensus and is unreliable
 RELIABILITY_WINDOW = 5  # columns on each side
 IDENTITY_WINDOW = 10  # codons, for the pairwise identity bar
 LOW_IDENTITY = 30.0  # percent, over aligned columns
+# Fraction of a sequence's residues in aligned columns. Low coverage means *neither*
+# sequence reaches it: a real ortholog pair that shares one domain still covers most of
+# the shorter protein, while unrelated proteins with free end gaps overlap on little of
+# either. Measured on the recorded queries (SPEC.md section 4, Statistics).
+LOW_COVERAGE = 0.5
 
 IDENTICAL, SYNONYMOUS, NONSYNONYMOUS, GAPPED = "identical", "synonymous", "nonsynonymous", "gap"
 
@@ -64,6 +69,11 @@ class PairwiseStats:
     @property
     def low_identity(self) -> bool:
         return self.identity_aligned_pct < LOW_IDENTITY
+
+    @property
+    def low_coverage(self) -> bool:
+        """Fewer than half the residues of each sequence are in aligned columns."""
+        return max(self.coverage_a, self.coverage_b) < LOW_COVERAGE
 
 
 def _pct(part: int, whole: int) -> float:
