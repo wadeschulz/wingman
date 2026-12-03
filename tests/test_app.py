@@ -3,6 +3,8 @@
 AppTest runs no browser: it checks what the script emits, not how it looks.
 """
 
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -403,3 +405,96 @@ def test_choice_helpers():
     assert summary.query_to_run("Dl", None) == "Dl"
     assert summary.choice_applies(choice, "Dl") and not summary.choice_applies(None, "Dl")
     assert summary.choice_label("Dl", "Delta", "FBgn0000463") == "Dl \u2192 Delta (FBgn0000463)"
+
+
+# ------------------------------------------------------------- optional sub-views
+
+
+def test_overview_view_has_the_codon_view_rows(app):
+    submit(app, "Cdk1")
+    open_tab(app, "Alignment")
+    app.segmented_control(key="view").set_value("overview").run()
+    assert not app.exception and not app.get("html")
+    (frame,) = app.get("iframe")
+    page = frame.proto.srcdoc
+    data = json.loads(re.search(r'id="wm-msa-data">(.*?)</script>', page, re.DOTALL).group(1))
+    assert [seq["name"] for seq in data["seqs"]][:3] == ["fly Cdk1", "human CDK1",
+                                                         "mouse Cdk1"]
+    assert len(data["seqs"]) == 8 and data["columns"] == 336
+    assert '<script src="/app/static/msa/msa.js">' in page
+    # Pairwise: the two rows of the pair, and the scheme chosen for the codon view.
+    app.segmented_control(key="mode").set_value("pairwise").run()
+    app.selectbox(key="scheme").set_value("none").run()
+    data = json.loads(re.search(r'id="wm-msa-data">(.*?)</script>',
+                                app.get("iframe")[0].proto.srcdoc, re.DOTALL).group(1))
+    assert [seq["name"] for seq in data["seqs"]] == ["fly Cdk1", "human CDK1"]
+    assert data["colours"] is None
+    # Settings made in one view outlive a visit to another view.
+    app.toggle(key="overview_logo").set_value(False).run()
+    app.segmented_control(key="view").set_value("codon").run()
+    app.selectbox(key="layout").set_value("wrapped").run()
+    app.segmented_control(key="view").set_value("tree").run()
+    app.segmented_control(key="view").set_value("overview").run()
+    assert app.session_state["overview_logo"] is False
+    assert app.session_state["layout"] == "wrapped" and app.session_state["scheme"] == "none"
+    # The view survives a visit to another tab.
+    open_tab(app, "Run info")
+    open_tab(app, "Alignment")
+    assert app.session_state["view"] == "overview" and len(app.get("iframe")) == 1
+
+
+def test_single_sequence_view(app):
+    submit(app, "Cdk1")
+    open_tab(app, "Alignment")
+    app.segmented_control(key="view").set_value("sequence").run()
+    assert not app.exception
+    result = app.session_state["result"]
+    assert app.selectbox(key="sequence_id").value == CDK1_IDS[0]
+    assert app.code[-1].value == result.records[0].analysis.protein_display
+    app.selectbox(key="sequence_id").set_value(CDK1_IDS[7]).run()
+    assert not app.exception
+    assert app.code[-1].value == result.records[7].analysis.protein_display
+    assert any("Translation" in m.value for m in app.markdown)
+
+
+def test_sequence_view_data():
+    cdk1 = offline("Cdk1").records[0]
+    view = summary.sequence_view(cdk1)
+    assert view["seq"] == cdk1.cds and view["name"] == "fly Cdk1" and view["note"] is None
+    assert view["translations"] == [{"start": 0, "end": 891, "direction": 1}]
+    assert view["protein"] == cdk1.analysis.protein_display
+    mito = summary.sequence_view(offline("mt:CoI").records[1])
+    assert mito["translations"] == [] and "genetic code 2" in mito["note"]
+
+
+def test_tree_view_and_order_rows_by_tree(app):
+    submit(app, "Cdk1")
+    open_tab(app, "Alignment")
+    app.segmented_control(key="view").set_value("tree").run()
+    assert not app.exception
+    assert not app.get("html")  # st.html would strip the SVG; the tree is in an iframe
+    (frame,) = app.get("iframe")
+    body = frame.proto.srcdoc
+    assert "<svg" in body and body.count('class="wm-tree-leaf') == 8 and "<script" not in body
+    assert any("not a phylogeny" in c for c in texts(app.caption))
+
+    app.toggle(key="tree_order").set_value(True).run()
+    app.segmented_control(key="view").set_value("codon").run()
+    order = [row["seq"] for row in view(app).rows if row["kind"] == "seq"]
+    assert order[0] == CDK1_IDS[0] and sorted(order) == sorted(CDK1_IDS) and order != CDK1_IDS
+    # Mouse and rat are neighbours in the tree, so adjacent in the reordered rows.
+    assert abs(order.index(CDK1_IDS[2]) - order.index(CDK1_IDS[3])) == 1
+    app.segmented_control(key="view").set_value("overview").run()
+    names = [seq["name"] for seq in json.loads(re.search(
+        r'id="wm-msa-data">(.*?)</script>', app.get("iframe")[0].proto.srcdoc, re.DOTALL).group(1))["seqs"]]
+    result = app.session_state["result"]
+    by_id = {r.seq_id: f"{r.species.token} {r.mapping.symbol}" for r in result.records}
+    assert names == [by_id[seq_id] for seq_id in order]
+
+    # No tree in pairwise mode or below three rows; the row order falls back.
+    app.segmented_control(key="view").set_value("tree").run()
+    app.segmented_control(key="mode").set_value("pairwise").run()
+    assert not app.get("iframe")
+    assert "The tree needs a multiple alignment of at least three sequences." in texts(app.info)
+    app.segmented_control(key="view").set_value("codon").run()
+    assert [row["seq"] for row in view(app).rows if row["kind"] == "seq"] == CDK1_IDS[:2]

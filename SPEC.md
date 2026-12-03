@@ -1,6 +1,6 @@
 # wingman spec: Drosophila gene symbol → ortholog CDSs, codon alignment, and viewer
 
-Revision 9 (2026-12-03). Phases 0–4 are complete, and the gaps each phase left in `TODO.md` were worked through afterwards; what that found is folded in below. Phase 0 findings are in `PHASE0.md`; what Phase 1 learned from the real tables and recorded responses is folded in below and marked **[data]**. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
+Revision 10 (2026-12-03). Phases 0–7 are complete (5–7 were the optional views), and the gaps each phase left in `TODO.md` were worked through afterwards; what that found is folded in below. Phase 0 findings are in `PHASE0.md`; what Phase 1 learned from the real tables and recorded responses is folded in below and marked **[data]**. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
 
 ## 1. Overview
 
@@ -400,9 +400,9 @@ Reference: the Drosophila row in MSA mode, or the first displayed row if it is a
 
 | Sub-view | Status | Notes |
 |---|---|---|
-| Overview (BioJS MSAViewer) | Optional, gated by the Phase 5 spike | Protein alignment with logo and conservation bars |
-| Single sequence (SeqViz) | Optional | `st-seqviz>=0.1.7` (not `streamlit-seqviz`, which is abandoned) |
-| Tree | Stretch | MSA mode with at least three rows only |
+| Overview (BioJS MSAViewer) | Built (the Phase 5 spike was a go) | Protein alignment with logo and conservation bars; `wingman.viewer.msa_overview` |
+| Single sequence (SeqViz) | Built; the package is an optional extra | `st-seqviz>=0.1.7` (not `streamlit-seqviz`, which is abandoned) |
+| Tree | Built | MSA mode with at least three rows only; `wingman.align.tree`, `wingman.viewer.tree` |
 
 MSAViewer facts **[ran]**:
 - Upstream `wilzbach/msa` is archived and unmaintained, `cdn.bio.sh` is dead, and npm `msa@1.0.3` throws on construction.
@@ -411,6 +411,10 @@ MSAViewer facts **[ran]**:
 - Its FASTA parser splits headers on spaces and `|`. Build the `{name, id, seq}` objects as JSON directly; do not round-trip the output FASTA.
 - It has no tree integration.
 - Embedding: `st.iframe` (a one-way iframe; `st.components.v1.html` is deprecated). Serve the vendored file from `app/static/` with `[server] enableStaticServing = true` in `.streamlit/config.toml`, launching as `streamlit run app/streamlit_app.py`. Put data in a `<script type="application/json">` node.
+- Spike results (headless Firefox, 2026-12-03) **[ran]**: renders from the vendored file alone with no network request; names, order, and rows match the codon view; logo and conservation bars show; the wingman colour schemes are applied with `addStaticScheme` (the viewer draws them at 60% opacity); a 10 × 1500-column alignment loads in 0.2 s and a scroll step takes about 1 ms. The FlyBase domain-feature check was not attempted (it was the optional one).
+- The viewer scrolls only by dragging the canvas, so the page adds a range slider bound to the viewer's `_alignmentScrollLeft`.
+- `overview_document(alignment, script_src=… | script_text=…, scheme=, logo=)` returns the whole page. Row data go in a `<script type="application/json">` node with `<`, `>`, and `&` escaped; the app passes the HTML string to `st.iframe` with `script_src="/app/static/msa/msa.js"`, which resolves against the app's origin.
+- The vendored files and their sha256 are listed in `app/static/msa/README.md`; a test checks the hashes. The bundle also carries third-party code under permissive licences (html2canvas, MIT).
 - Alternatives if the spike fails: `@nightingale-elements/nightingale-msa` (actively released) or pyMSAviz (static, no JavaScript).
 
 ### App structure
@@ -430,17 +434,22 @@ MSAViewer facts **[ran]**:
   4. *Run info*: log, release versions, QC summary.
 - Expensive tab bodies render lazily: `st.tabs(..., key=, on_change="rerun")` and each tab's `.open` **[ran]**. The Orthologs tab is always drawn, because the other tabs read its row selection. `AppTest` opens a tab by setting the tabs key in session state, and sets a row selection by assigning `{"selection": {"rows": [...]}}` to the dataframe's key **[ran]**.
 - A `None` option in `st.selectbox` shows as "Choose an option"; the automatic layout is the string `auto` in the app **[ran]**.
-- The sub-tabs of the Alignment tab arrive with the optional views (Phases 5–7); until then the tab holds the codon view only.
+- The Alignment tab's sub-views are chosen with a segmented control (`view`: Codons, Overview, Single sequence, Tree) rather than nested `st.tabs`, so only the chosen one is computed. Switching views inside the fragment does not pass through `main`, so the fragment re-assigns the tab's own widget keys (`ALIGNMENT_KEYS`) at its top; without that, settings made in one view were lost on the way through another **[ran]**.
+- Single sequence: `st-seqviz` (MIT) shows the CDS with a translation track, linear view, `disable_external_fonts=True`; it made no request outside the app in the browser check **[ran]**. SeqViz translates with the standard code, so for a mitochondrial code or a selenoprotein the translation track is left out and wingman's own translation, shown beneath in every case, is the one to read (`summary.sequence_view`). Without the package the view shows the sequences as text and says how to install it.
+- Tree: `st.html` removes `<svg>` when it sanitises **[ran]**, so the tree is shown with `st.iframe` (`viewer.tree.tree_document`). In pairwise mode or below three rows the view shows a message instead. "Order rows by tree" reorders the codon view, the overview, and the downloads through `align.reorder()`, which changes the row order only.
 - Standalone HTML export: the full alignment in wrapped layout with the current mode, colour scheme, and row selection, from the same `render()` function. The CLI `--html` flag uses it too, with the `--html-*` flags for the display options.
 - Handled states: ambiguous query (show candidates and let the user pick; the text box keeps what was typed, the chosen FBgn is run and remembered for that text, shown as `Dl → Delta (FBgn0000463)` under the box and with the result, and "Choose another gene" re-offers the candidates), unresolved query, zero orthologs, a species with no CDS, reference fetch failed (warning; first row becomes the reference), very large alignment (windowed layout).
 
-### Tree (stretch)
+### Tree
 
-- Build a `MultipleSeqAlignment` (the newer `Alignment` class fails with `DistanceCalculator` **[ran]**) with unique IDs and placeholders as `X`.
+- Build a `MultipleSeqAlignment` with index-based IDs (`r0…`; the distance matrix is keyed by ID) and placeholders as `X` (`aa_aligner`). Biopython 1.88 also accepts the newer `Alignment` class **[ran]** (the first draft of this section said it failed).
 - `DistanceCalculator("blosum62")`, then neighbour joining only. UPGMA assumes a molecular clock, which does not hold here.
-- Root at the midpoint, ladderize, clamp negative branch lengths to 0.
+- Clamp distances to 0..1: `X` scores -1 against itself in BLOSUM62, so placeholder-heavy pairs fall outside **[ran]**. Rows sharing no ungapped column are at distance 1.
+- Clamp negative branch lengths to 0, then root at the midpoint and ladderize (smaller clade first, ties by `seq_id`). Do not use Biopython's `Tree.root_at_midpoint`: in 1.88 it raises `UnboundLocalError` when all distances are 0 and misplaces the root on the `Cdk1` tree **[ran]**; `wingman.align.tree` roots the tree itself.
+- Rows are sorted by `seq_id` first, so the tree does not depend on row order.
 - "Order rows by tree" keeps the reference first and orders the rest by the tree.
-- Label it as a quick distance-based tree, not a phylogeny. The distance ignores gapped columns.
+- Label it as a quick distance-based tree, not a phylogeny. The distance ignores gapped columns, and the branches carry no support values.
+- `build_tree`, `tree_order`, and `tree_available` are in `wingman.align.tree`; `render_tree` (inline SVG, no JavaScript, drawn without matplotlib), `tree_document`, and `TREE_CAPTION` are in `wingman.viewer.tree`. `Cdk1` (8 × 336) takes 0.02 s.
 
 ## 6. Module layout
 
@@ -461,16 +470,17 @@ src/
       msa.py                          # pyfamsa wrapper
       pairwise.py                     # Biopython wrapper
       stats.py                        # column and pairwise statistics, reliability mask
-      tree.py                         # stretch
+      tree.py                         # distance tree: NJ, midpoint root, row order
     viewer/
       render.py                       # CodonAlignment -> HTML (pure)
       flags.py                        # the CLI's --html-* flags -> RenderOptions
       colors.py
-      msa_overview.py                 # optional
+      msa_overview.py                 # the MSAViewer overview page (for an iframe)
+      tree.py                         # Tree -> SVG
     cli.py
 app/
   streamlit_app.py                  # thin front end
-  static/msa/                       # vendored MSAViewer, only if the spike passes
+  static/msa/                       # vendored MSAViewer (msa.js, LICENSE, README with sha256)
 scripts/
   generate_logo.py                  # writes the logo SVGs to assets/ (or a directory given as an argument); deterministic. --png adds social-preview.png
   download_reference.py             # downloads the FlyBase tables (and optionally the Alliance orthology file) into data/
@@ -544,13 +554,16 @@ Status: complete on 2026-12-03 (`tests/test_app.py`). The browser run was done o
 Vendor `@jlab-contrib/msa@1.1.2` with its licence and a recorded sha256, embed it with `st.iframe`, and check: renders offline; names correct; logo and conservation bars; custom colour scheme; responsive at 10 × 1500 columns; domain features from the FlyBase `/domain/{FBpp}` endpoint mapped to alignment columns.
 *Go* if all but the last pass. *No-go:* delete the spike.
 *Accept (if go):* the Overview tab shows the same rows, order, and names as the codon view in both modes.
+Status: go, complete on 2026-12-03 (`tests/test_msa_overview.py`, `tests/test_app.py`, and a headless-Firefox run of the app). Domain features were not attempted.
 
 **Phase 6 (optional): single sequence view.**
 `st-seqviz>=0.1.7` sub-tab with a sequence selector, CDS, and translation.
 *Accept:* selecting any row shows its CDS and translation without errors.
+Status: complete on 2026-12-03 (`tests/test_app.py`; rendered in headless Firefox for fly `Cdk1`).
 
 **Phase 7 (stretch): tree.**
 *Accept:* the tree renders for `Cdk1` in MSA mode; the tab is disabled in pairwise mode and below three rows; tree ordering keeps the reference first.
+Status: complete on 2026-12-03 (`tests/test_tree.py`, `tests/test_app.py`; rendered in headless Firefox for `tin`). The view is one option of a segmented control, which cannot disable a single option, so in pairwise mode or below three rows it shows a message instead.
 
 **Phase 8: polish.**
 README (a first version exists; bring it up to date with the working commands), licence notices, large-alignment handling, error-state review.
@@ -587,7 +600,7 @@ README (a first version exists; bring it up to date with the working commands), 
 
 ## 10. Dependencies
 
-Required: `httpx`, `platformdirs`, `python-dotenv`, `biopython>=1.88`, `pandas`, `pyfamsa>=0.7.0`, `streamlit>=1.68`. Development: `pytest`, `ruff`. Optional: `st-seqviz>=0.1.7` (Phase 6), `matplotlib` (Phase 7). The version floors are the versions the review ran against. `pyproject.toml` is the single list of dependencies and keeps the floors; `environment.yml` installs from it.
+Required: `httpx`, `platformdirs`, `python-dotenv`, `biopython>=1.88`, `pandas`, `pyfamsa>=0.7.0`, `streamlit>=1.68`. Development: `pytest`, `ruff`. Optional: `st-seqviz>=0.1.7` (the `seqviz` extra, MIT; the single-sequence view falls back to text without it). The tree is drawn as SVG, so there is no `matplotlib` dependency. Vendored: MSAViewer `@jlab-contrib/msa` 1.1.2 (BSL-1.0, GPL-compatible) in `app/static/msa/`. The version floors are the versions the review ran against. `pyproject.toml` is the single list of dependencies and keeps the floors; `environment.yml` installs from it.
 
 Lock file: `requirements.lock` holds exact pins for every installed package (`pip freeze --exclude-editable` from the working environment), written in Phase 0 and regenerated whenever a dependency changes. A reproducible install is `pip install -r requirements.lock` followed by `pip install --no-deps -e .`. This is what "the lock file" means in Phases 0 and 8.
 

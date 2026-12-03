@@ -136,3 +136,30 @@ def query_to_run(text: str, choice: Mapping[str, object] | None) -> str:
 def choice_label(typed: str, symbol: str, fbgn: str) -> str:
     """``Dl → Delta (FBgn0000463)``: what was typed and the gene it stands for."""
     return f"{typed} \u2192 {symbol} ({fbgn})"
+
+
+def sequence_view(record: CdsRecord) -> dict[str, object]:
+    """What a single-sequence viewer needs for one record.
+
+    ``seq`` is the CDS as fetched and ``protein`` is wingman's own translation with
+    the record's genetic code. ``translations`` is the range a viewer may translate
+    itself, and is empty when the viewer's standard-code translation would be wrong
+    (a mitochondrial code, or selenocysteine at an in-frame TGA); ``note`` then says why.
+    """
+    analysis = record.analysis
+    coding = 3 * len(analysis.codons)
+    note = None
+    if analysis.genetic_code != 1:
+        note = (f"This CDS uses genetic code {analysis.genetic_code}, so the translation "
+                "below is wingman's; the viewer's own would use the standard code.")
+    elif analysis.sec_positions:
+        note = ("This CDS has selenocysteine (U) at an in-frame TGA, so the translation "
+                "below is wingman's; the viewer's own would show a stop.")
+    translations = [] if note or not coding else [{"start": 0, "end": coding, "direction": 1}]
+    return {
+        "seq": analysis.cds_raw,
+        "name": f"{record.species.token} {record.mapping.symbol}",
+        "translations": translations,
+        "protein": analysis.protein_display,
+        "note": note,
+    }

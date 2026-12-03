@@ -33,7 +33,9 @@ Open items outside the phase plan in `SPEC.md` section 8.
 
 ## App
 
-- [ ] The Alignment tab has no sub-tabs yet; they come with the optional views (Phases 5–7).
+- [ ] Overview: FlyBase domain features (`/domain/{FBpp}`) on the fly row were not attempted (the optional check of the Phase 5 spike).
+- [ ] By eye, once: the tree's hover tooltips and the SeqViz view in Chrome or Safari (only headless Firefox was checked).
+- [ ] The tree and the overview are app-only; the CLI does not write them.
 - [ ] The Advanced expander closes itself after a run in which a sidebar element appears or disappears above it. Cosmetic.
 - [ ] The bulk-file option and the result caption for a picked ambiguous gene were exercised in `AppTest` only (synthetic file, stubbed pipeline), not in a browser.
 
