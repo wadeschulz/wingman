@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wingman"
+version = "0.0.1"
+description = "Drosophila gene symbol to ortholog CDSs, codon-aware alignment, and a Streamlit viewer"
+readme = "SPEC.md"
+requires-python = ">=3.11"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+# Version floors are the releases the spec review ran against.
+# Lock exact versions in Phase 0 (SPEC.md section 8).
+dependencies = [
+    "httpx",
+    "platformdirs",
+    "pandas",
+    "biopython>=1.88",
+    "pyfamsa>=0.7.0",
+    "streamlit>=1.68",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+seqviz = ["st-seqviz>=0.1.7"]   # Phase 6
+tree = ["matplotlib"]           # Phase 7
+
+# Enable in Phase 1, when src/wingman/cli.py exists:
+# [project.scripts]
+# wingman = "wingman.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: calls real external APIs; run on demand with -m live"]
+addopts = "-m 'not live'"
+
+[tool.ruff]
+src = ["src", "tests"]
+line-length = 100

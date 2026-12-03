@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Environments
+.venv/
+venv/
+.env
+.env.*
+
+# Tool outputs and local caches (test fixtures under tests/fixtures/ are tracked)
+# data/ holds generated inputs, outputs, and reference files; only the folder is tracked
+data/*
+!data/.gitkeep
+out/
+.cache/
+*.log
+
+# Streamlit
+.streamlit/secrets.toml
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+
+# Claude Code local settings
+.claude/settings.local.json
