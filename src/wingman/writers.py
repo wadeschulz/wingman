@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from wingman.align import CodonAlignment
 from wingman.models import MANIFEST_COLUMNS, CdsRecord, ManifestRow, PipelineResult
 
 FASTA_WIDTH = 60
@@ -189,3 +190,51 @@ def write_batch_summary(entries: list[dict[str, str]], out_dir: Path) -> Path:
     for entry in entries:
         lines.append("\t".join(_cell(entry.get(column, "")) for column in BATCH_COLUMNS))
     return _write(out_dir / "batch_summary.tsv", "".join(line + "\n" for line in lines))
+
+
+# ------------------------------------------------------------------ aligned FASTA
+
+
+def _aligned_fasta(alignment: CodonAlignment, attribute: str) -> str:
+    lines = []
+    for row in alignment.rows:
+        header = " ".join([_token(row.seq_id), f"species={_token(row.record.species.token)}",
+                           f"symbol={_token(row.record.mapping.symbol)}"])
+        sequence = getattr(row, attribute)
+        lines.append(f">{header}")
+        lines += [sequence[i:i + FASTA_WIDTH] for i in range(0, len(sequence), FASTA_WIDTH)]
+    return "".join(f"{line}\n" for line in lines)
+
+
+def protein_aligned_text(alignment: CodonAlignment) -> str:
+    """The aligned proteins in display characters (``*``, ``U`` and ``X`` kept), ``-`` gaps."""
+    return _aligned_fasta(alignment, "protein_aligned")
+
+
+def codon_aligned_text(alignment: CodonAlignment) -> str:
+    """The aligned CDSs: three nucleotides per column, ``---`` for a gap.
+
+    The terminal stop codon and any leftover bases are not part of the alignment.
+    """
+    return _aligned_fasta(alignment, "codons_aligned")
+
+
+def alignment_stem(alignment: CodonAlignment, fbgn: str) -> str:
+    """``{FBgn}`` for an MSA, ``{FBgn}_{seqidA}_vs_{seqidB}`` for a pairwise alignment."""
+    if alignment.mode == "pairwise" and len(alignment.rows) == 2:
+        return f"{fbgn}_{alignment.rows[0].seq_id}_vs_{alignment.rows[1].seq_id}"
+    return fbgn
+
+
+def write_alignment(alignment: CodonAlignment, fbgn: str, out_dir: Path) -> dict[str, Path]:
+    """Write ``{stem}_protein_aligned.fasta`` and ``{stem}_codon_aligned.fasta``.
+
+    Returns ``{"protein": path, "codon": path}``.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = alignment_stem(alignment, fbgn)
+    paths = {"protein": out_dir / f"{stem}_protein_aligned.fasta",
+             "codon": out_dir / f"{stem}_codon_aligned.fasta"}
+    paths["protein"].write_text(protein_aligned_text(alignment), encoding="utf-8", newline="\n")
+    paths["codon"].write_text(codon_aligned_text(alignment), encoding="utf-8", newline="\n")
+    return paths

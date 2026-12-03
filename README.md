@@ -10,7 +10,7 @@ Species in v1: human, mouse, rat, zebrafish, *Xenopus tropicalis*, *C. elegans*,
 
 ## Status
 
-Early development. The design is complete and written down in [`SPEC.md`](SPEC.md), which is the source of truth. The fetch pipeline works: `wingman` resolves a query, finds its orthologs, and writes their CDSs with a manifest and a run log. The aligner and the viewer are not implemented yet. The plan is in `SPEC.md` section 8 and the Phase 0 findings are in [`PHASE0.md`](PHASE0.md).
+Early development. The design is complete and written down in [`SPEC.md`](SPEC.md), which is the source of truth. The fetch pipeline and the aligner work: `wingman` resolves a query, finds its orthologs, writes their CDSs with a manifest and a run log, and can write a codon-aware alignment (multiple or pairwise). The viewer is not implemented yet. The plan is in `SPEC.md` section 8 and the Phase 0 findings are in [`PHASE0.md`](PHASE0.md).
 
 ## How it will work
 
@@ -84,15 +84,19 @@ Common options:
 | `--best-only` | Keep only best-scoring orthologs |
 | `--all-transcripts` | Every protein-coding transcript, not just the selected one |
 | `--no-reference` | Leave out the fly CDS |
+| `--align msa` | Also align all sequences (proteins with FAMSA, back-translated to codons) |
+| `--align pairwise` | Also align two sequences (Biopython, BLOSUM62): the fly sequence and the first ortholog, or the two named with `--pair SEQID_A SEQID_B` |
 | `--batch FILE` | One query per line; writes `batch_summary.tsv` and continues past bad queries |
 | `--offline` / `--refresh` | Use only cached responses / ignore the cache |
+
+`--align msa` adds `FBgn0004106_protein_aligned.fasta` and `FBgn0004106_codon_aligned.fasta`; the codon file has three nucleotides per protein column and `---` for a gap, and leaves out the stop codon. `--align pairwise` writes the same two files named `FBgn0004106_{A}_vs_{B}_…` and prints identity, similarity, gaps, and score. Sequence IDs are the first word of each FASTA header (`Dmel_FBtr0080051`, `Hsap_ENST00000395284`).
 
 If a symbol has more than one meaning (`Dl`, `h`), `wingman` lists the candidates and exits; run it again with the FBgn you want. Run `wingman --help` for the full list.
 
 Not available yet:
 
 ```
-wingman Cdk1 --align msa --html --out out/
+wingman Cdk1 --align msa --html --out out/     # --html comes with the viewer
 streamlit run app/streamlit_app.py
 ```
 

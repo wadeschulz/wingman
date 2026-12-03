@@ -94,11 +94,76 @@ def test_missing_reference_tables_exit_1(tmp_path, capsys):
     ["Cdk1", "--offline", "--refresh"], ["Cdk1", "--species", "dog"],
     ["Cdk1", "--stringency", "loose"],
     ["Cdk1", "--orthologs", "file", "--stringency", "all"], ["Cdk1", "--orthologs", "web"],
+    ["Cdk1", "--align", "local"], ["Cdk1", "--pair", "a", "b"],
+    ["Cdk1", "--align", "msa", "--pair", "a", "b"], ["Cdk1", "--align", "pairwise", "--pair", "a"],
 ])
 def test_usage_errors_exit_2(args, capsys):
     with pytest.raises(SystemExit) as error:
         cli.main(args)
     assert error.value.code == 2
+
+
+def aligned(path):
+    """seq_id -> sequence for an aligned FASTA file."""
+    out = {}
+    for block in path.read_text(encoding="utf-8").strip().split(">")[1:]:
+        header, *lines = block.split("\n")
+        out[header.split()[0]] = "".join(lines)
+    return out
+
+
+def test_align_msa_writes_the_aligned_fasta_files(tmp_path, capsys):
+    assert run("Cdk1", "--align", "msa", out=tmp_path) == 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "FBgn0004106_codon_aligned.fasta", "FBgn0004106_manifest.tsv",
+        "FBgn0004106_ortholog_cds.fasta", "FBgn0004106_protein_aligned.fasta",
+        "FBgn0004106_run.log"]
+    proteins = aligned(tmp_path / "FBgn0004106_protein_aligned.fasta")
+    codons = aligned(tmp_path / "FBgn0004106_codon_aligned.fasta")
+    _, rows = manifest(tmp_path / "FBgn0004106_manifest.tsv")
+    assert list(proteins) == list(codons) == [row["seq_id"] for row in rows]
+    (width,) = {len(sequence) for sequence in proteins.values()}
+    assert {len(sequence) for sequence in codons.values()} == {3 * width}
+    assert proteins["Dmel_FBtr0080051"].replace("-", "").startswith("MEDFEKIEKIGEGTYGVVYKG")
+    out = capsys.readouterr().out
+    assert "msa: 8 sequences" in out and "pyfamsa" in out
+
+
+def test_align_pairwise_default_and_named_pair(tmp_path, capsys):
+    assert run("Cdk1", "--align", "pairwise", out=tmp_path) == 0
+    stem = "FBgn0004106_Dmel_FBtr0080051_vs_Hsap_ENST00000395284"
+    assert list(aligned(tmp_path / f"{stem}_protein_aligned.fasta")) == [
+        "Dmel_FBtr0080051", "Hsap_ENST00000395284"]
+    assert (tmp_path / f"{stem}_codon_aligned.fasta").is_file()
+    assert "identity 71.7% (213/297)" in capsys.readouterr().out
+
+    assert run("Cdk1", "--align", "pairwise", "--pair", "Scer_YBR160W_mRNA",
+               "Cele_T05G5.3.1", out=tmp_path) == 0
+    named = tmp_path / "FBgn0004106_Scer_YBR160W_mRNA_vs_Cele_T05G5.3.1_protein_aligned.fasta"
+    assert list(aligned(named)) == ["Scer_YBR160W_mRNA", "Cele_T05G5.3.1"]
+
+
+def test_align_with_an_unknown_pair_fails_after_writing_the_fetch_outputs(tmp_path, capsys):
+    assert run("Cdk1", "--align", "pairwise", "--pair", "Dmel_FBtr0080051", "nope",
+               out=tmp_path) == 1
+    assert "nope" in capsys.readouterr().err
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "FBgn0004106_manifest.tsv", "FBgn0004106_ortholog_cds.fasta", "FBgn0004106_run.log"]
+
+
+def test_align_with_one_sequence_is_success_and_writes_no_alignment(tmp_path, capsys):
+    assert run("rpr", "--align", "msa", out=tmp_path) == 0
+    assert "no alignment: 1 alignable sequence(s)" in capsys.readouterr().out
+    assert not list(tmp_path.glob("*aligned*"))
+
+
+def test_batch_with_align(tmp_path):
+    batch = tmp_path / "queries.txt"
+    batch.write_text("Cdk1\nrpr\nmt:CoI\n")
+    out = tmp_path / "out"
+    assert run("--batch", str(batch), "--align", "msa", out=out) == 0
+    assert sorted(p.name for p in out.glob("*_protein_aligned.fasta")) == [
+        "FBgn0004106_protein_aligned.fasta", "FBgn0013674_protein_aligned.fasta"]
 
 
 def test_read_batch_comments(tmp_path):
