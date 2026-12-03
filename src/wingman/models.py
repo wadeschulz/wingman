@@ -125,7 +125,7 @@ class TranscriptChoice:
     reason: str  # "canonical" | "longest_protein_coding" | "all_transcripts" | NCBI/FlyBase reason
     genetic_code: int  # NCBI translation table for this sequence
     assembly: str | None = None
-    seq_region: str | None = None
+    seq_region: str | None = None  # NCBI: set only for a CDS on a mitochondrial genome record
     is_canonical: bool = False
 
 
@@ -289,7 +289,7 @@ class PipelineOptions:
     all_transcripts: bool = False
     reference: bool = True  # fetch the D. mel CDS as the role=query row
     routes: tuple[str, ...] = ROUTES
-    reference_dir: Path | None = None  # FlyBase tables; None means ./data
+    reference_dir: Path | None = None  # None means reference.resolve_reference_dir()
     flybase_release: str | None = None  # None means the newest release present
     cache_dir: Path | None = None
     refresh: bool = False

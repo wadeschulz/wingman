@@ -11,12 +11,11 @@ import streamlit as st
 
 from wingman import summary
 from wingman.align import CodonAlignment, align, alignment_key
-from wingman.config import app_settings, load_env
+from wingman.config import app_settings, load_env, pipeline_options
 from wingman.http import HttpError
 from wingman.models import (
     AmbiguousSymbol,
     CdsRecord,
-    PipelineOptions,
     PipelineResult,
     ResolveError,
 )
@@ -55,8 +54,9 @@ SCHEMES = {"clustal": "Clustal-like", "hydrophobicity": "Hydrophobicity",
            "colorblind": "Colour-blind safe", "none": "None"}
 DEFAULTS = {
     "query": "", "species": TOKENS, "stringency": "stringent", "best_only": False,
-    "all_transcripts": False, "running": False, "pending": None, "result": None,
-    "error": None, "run_id": 0, "selected": (),
+    "all_transcripts": False, "refresh": False, "orthologs_file": False,
+    "no_reference": False, "running": False, "pending": None, "result": None,
+    "error": None, "run_id": 0, "selected": (), "choice": None, "shown_as": None,
     "mode": "msa", "layout": "auto", "rows_shown": "both", "compare": "all", "level": "aa",
     "scheme": "clustal", "nucleotide_colours": False, "highlight": False, "threshold": 80,
     "window_start": 1, "window_width": WINDOW_WIDTH,
@@ -66,11 +66,19 @@ DEFAULTS = {
 # ------------------------------------------------------------------------------- run
 
 
-def start_run(query: str | None = None) -> None:
-    """Button callback: queue a run with the sidebar's current values."""
+def start_run(pick: tuple[str, str] | None = None) -> None:
+    """Button callback: queue a run with the sidebar's current values.
+
+    ``pick`` is the ``(fbgn, symbol)`` of a candidate chosen for an ambiguous query. The
+    text box keeps what was typed; the choice is remembered for that text, so a later
+    plain Run of the same text runs the chosen gene again.
+    """
     state = st.session_state
-    if query is not None:
-        state.query = query
+    if pick is not None:
+        error = state.error or {}
+        state.query = error.get("query", state.query)  # the text the candidates are for
+        state.choice = {"typed": state.query.strip(), "fbgn": pick[0], "symbol": pick[1],
+                        "candidates": error.get("candidates", [])}
     text = state.query.strip()
     if not text:
         state.error = {"kind": "input", "message": "Enter a gene symbol, annotation ID, "
@@ -79,38 +87,61 @@ def start_run(query: str | None = None) -> None:
     if not state.species:
         state.error = {"kind": "input", "message": "Choose at least one species."}
         return
+    if not summary.choice_applies(state.choice, text):
+        state.choice = None
     state.error = None
     state.pending = {
-        "query": text, "species": tuple(state.species), "stringency": state.stringency,
+        "query": summary.query_to_run(text, state.choice), "typed": text,
+        "species": tuple(state.species), "stringency": state.stringency,
         "best_only": state.best_only, "all_transcripts": state.all_transcripts,
+        "refresh": state.refresh, "orthologs_file": state.orthologs_file,
+        "reference": not state.no_reference,
     }
+    state.refresh = False  # one run only, like the CLI's --refresh
     state.running = True
+
+
+def choose_again() -> None:
+    """Button callback: forget the remembered candidate and offer the candidates again."""
+    state = st.session_state
+    choice, state.choice = state.choice, None
+    if choice and choice["candidates"]:
+        state.error = {"kind": "ambiguous", "query": choice["typed"],
+                       "candidates": choice["candidates"]}
+
+
+def stringency_changed() -> None:
+    """Radio callback: the bulk orthology file holds the stringent set only."""
+    if st.session_state.stringency != "stringent":
+        st.session_state.orthologs_file = False
 
 
 def execute_run() -> None:
     """Run the queued query, store the result or the error, and rerun the script."""
     state = st.session_state
     pending = state.pending
-    settings = app_settings()
-    options = PipelineOptions(
-        species=tuple(BY_TOKEN[token] for token in pending["species"]),
-        stringency=pending["stringency"], best_only=pending["best_only"],
-        all_transcripts=pending["all_transcripts"], offline=settings.offline,
-        reference_dir=settings.reference_dir, flybase_release=settings.flybase_release,
+    query, typed = pending["query"], pending["typed"]
+    options = pipeline_options(
+        app_settings(), species=pending["species"], stringency=pending["stringency"],
+        best_only=pending["best_only"], all_transcripts=pending["all_transcripts"],
+        refresh=pending["refresh"], orthologs_file=pending["orthologs_file"],
+        reference=pending["reference"],
     )
     result, error = None, None
-    with st.status(f"Running {pending['query']}", expanded=True) as status:
+    with st.status(f"Running {typed}", expanded=True) as status:
         def progress(stage: str, done: int, total: int) -> None:
             label = STAGES.get(stage, stage)
-            status.update(label=f"{label} ({done}/{total})")
+            count = f" ({done}/{total})" if total > 1 else ""
+            # Without expanded=True an update closes the box and hides the lines below.
+            status.update(label=f"{label}{count}", expanded=True)
             if done >= total:
                 status.write(f"{label}: done")
 
         try:
-            result = run_pipeline(pending["query"], options, progress)
+            result = run_pipeline(query, options, progress)
             status.update(label="Finished", state="complete")
         except AmbiguousSymbol as e:
-            error = {"kind": "ambiguous", "message": str(e),
+            error = {"kind": "ambiguous", "message": str(e), "query": typed,
                      "candidates": [(c.fbgn, c.symbol, c.matched_by, c.matched_text)
                                     for c in e.candidates]}
         except ResolveError as e:
@@ -118,8 +149,11 @@ def execute_run() -> None:
         except ReferenceMissing as e:
             error = {"kind": "reference", "message": str(e)}
         except (HttpError, ValueError) as e:
-            error = {"kind": "failed", "message": f"{pending['query']}: {e}"}
+            error = {"kind": "failed", "message": f"{query}: {e}"}
     state.result, state.error = result, error
+    state.shown_as = None
+    if result is not None and query != typed:
+        state.shown_as = summary.choice_label(typed, result.resolved.symbol, result.fbgn)
     state.running, state.pending = False, None
     state.run_id += 1
     state.selected = ()
@@ -135,22 +169,44 @@ def species_label(token: str) -> str:
 
 
 def sidebar() -> None:
-    busy = st.session_state.running
+    state = st.session_state
+    busy = state.running
     settings = app_settings()
     with st.sidebar:
         st.text_input("Gene", key="query", disabled=busy,
                       placeholder="Cdk1, CG5363, or FBgn0004106",
                       help="A D. melanogaster gene symbol, annotation ID, or FBgn. "
                            "Symbols are case-sensitive.")
+        choice = state.choice
+        if summary.choice_applies(choice, state.query.strip()):
+            st.caption(summary.choice_label(choice["typed"], choice["symbol"],
+                                            choice["fbgn"]))
+            st.button("Choose another gene", key="choose_again", on_click=choose_again,
+                      disabled=busy, type="tertiary",
+                      icon=":material/swap_horiz:")
         st.multiselect("Species", TOKENS, key="species", disabled=busy,
                        format_func=species_label)
         st.radio("Orthology filter", ["stringent", "all"], key="stringency", horizontal=True,
-                 disabled=busy, help="The Alliance's stringent set, or every predicted "
+                 disabled=busy, on_change=stringency_changed, help="The Alliance's stringent set, or every predicted "
                                      "ortholog.")
         st.checkbox("Best-scoring orthologs only", key="best_only", disabled=busy)
         st.checkbox("All protein-coding transcripts", key="all_transcripts", disabled=busy,
                     help="Every protein-coding transcript of each gene instead of the "
                          "canonical one.")
+        with st.expander("Advanced"):
+            st.checkbox("Ignore the cache (one run)", key="refresh",
+                        disabled=busy or settings.offline,
+                        help="Fetch every response again and replace the cached copies. "
+                             "Applies to one run. Not available offline.")
+            st.checkbox("Orthologs from the bulk file", key="orthologs_file",
+                        disabled=busy or state.stringency != "stringent",
+                        help="Take the ortholog list from the bulk orthology file in the "
+                             "reference directory instead of the Alliance API. The file "
+                             "holds the stringent set only and can lag the site. Fetch it "
+                             "with scripts/download_reference.py --orthology.")
+            st.checkbox("Leave out the fly reference", key="no_reference", disabled=busy,
+                        help="Do not fetch the D. melanogaster CDS. The first selected "
+                             "sequence becomes the reference of the alignment.")
         st.button("Run", type="primary", key="run", on_click=start_run, disabled=busy,
                   width="stretch")
         if settings.offline:
@@ -166,7 +222,7 @@ def show_error(error: dict) -> None:
         st.warning("That name fits more than one gene. Choose the one you mean.")
         for fbgn, symbol, matched_by, matched_text in error["candidates"]:
             st.button(f"{symbol} ({fbgn})", key=f"pick_{fbgn}", on_click=start_run,
-                      args=(fbgn,), disabled=st.session_state.running,
+                      args=((fbgn, symbol),), disabled=st.session_state.running,
                       help=f"Matched by {matched_by.replace('_', ' ')}: {matched_text}")
     elif kind == "input":
         st.info(error["message"])
@@ -374,6 +430,8 @@ def run_info_tab(result: PipelineResult) -> None:
 def show_result(result: PipelineResult) -> None:
     count = summary.counts(result)
     st.subheader(f"{result.resolved.symbol} ({result.fbgn})")
+    if st.session_state.shown_as:
+        st.caption(f"Query: {st.session_state.shown_as}")
     st.caption(f"{count['orthologs']} ortholog rows, {count['with_cds']} sequences with a "
                f"CDS, {count['failed']} failed, {count['skipped']} skipped.")
     for level, text in summary.notices(result):
@@ -400,7 +458,7 @@ def main() -> None:
     st.set_page_config(page_title="wingman", page_icon=str(ASSETS / "logo-icon.svg"),
                        layout="wide")
     st.logo(str(ASSETS / "logo-lockup.svg"),
-            icon_image=str(ASSETS / "logo-icon-transparent.svg"))
+            icon_image=str(ASSETS / "logo-icon-transparent.svg"), size="large")
     # Assign every key on every run. Streamlit drops a widget's value when the widget
     # is not drawn (a closed tab) or is redrawn disabled (during a run); a value that
     # was assigned through session state survives both.

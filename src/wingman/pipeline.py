@@ -38,11 +38,15 @@ from wingman.orthologs import (
     load_orthology_file,
     orthologs_from_file,
 )
-from wingman.reference import FLYBASE_TABLES, flybase_tables, orthology_file
+from wingman.reference import (
+    FLYBASE_TABLES,
+    flybase_tables,
+    orthology_file,
+    resolve_reference_dir,
+)
 from wingman.resolve import FlyBaseTables, load_tables, resolve
 from wingman.transcripts import select_transcripts
 
-DEFAULT_REFERENCE_DIR = Path("data")
 # Reasons that mean there is nothing to fetch; any other reason is a failure.
 SKIP_REASONS = {"unmapped", "no_route", "non_coding", "no_translation", "no_refseq_rna"}
 ORTHOLOGY_SOURCES = ("api", "file")
@@ -95,7 +99,7 @@ def run_pipeline(
         client = Client(options.cache_dir, offline=options.offline, refresh=options.refresh)
     log_start = len(client.log)
     try:
-        directory = options.reference_dir or DEFAULT_REFERENCE_DIR
+        directory = resolve_reference_dir(options.reference_dir)
         release = flybase_release_in(directory, options.flybase_release)
 
         progress("resolve", 0, 1)

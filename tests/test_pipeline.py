@@ -152,6 +152,25 @@ def test_missing_tables_raise_reference_missing(tmp_path):
                                              cache_dir=FIXTURES / "http"))
 
 
+def test_reference_dir_defaults(tmp_path, monkeypatch):
+    """With no directory given: WINGMAN_REFERENCE_DIR, else ./data, else the user directory."""
+    unset = PipelineOptions(flybase_release=FLYBASE_RELEASE, cache_dir=FIXTURES / "http",
+                            offline=True, species=(BY_TOKEN["yeast"],))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("WINGMAN_REFERENCE_DIR", str(DATA))
+    assert len(run_pipeline("Cdk1", unset).rows) == 2
+    monkeypatch.delenv("WINGMAN_REFERENCE_DIR")
+    monkeypatch.setattr("wingman.reference.platformdirs.user_data_dir",
+                        lambda name: str(tmp_path / "user" / name))
+    with pytest.raises(ReferenceMissing) as missing:
+        run_pipeline("Cdk1", unset)
+    assert f"not found in {tmp_path / 'user' / 'wingman'}" in str(missing.value)
+    assert str(missing.value).endswith(
+        f"python scripts/download_reference.py --release {FLYBASE_RELEASE}")
+    (tmp_path / "data").symlink_to(DATA, target_is_directory=True)  # as in a checkout
+    assert len(run_pipeline("Cdk1", unset).rows) == 2
+
+
 def test_two_genes_on_one_transcript_keep_seq_id_unique():
     result = run_pipeline("Cdk1", options(species=(BY_TOKEN["human"],), reference=False))
     (record,) = result.records
@@ -160,6 +179,61 @@ def test_two_genes_on_one_transcript_keep_seq_id_unique():
     assert kept is record
     assert (dropped.reason, dropped.mapping.symbol) == ("same_transcript_as:HGNC:1722", "ALIAS")
     assert unique_seq_ids([record, record]) == [record, record]  # same gene: left alone
+
+
+def test_two_real_genes_on_one_transcript():
+    """endos: rat Arpp19 and LOC100360828 are two Alliance genes with one Ensembl gene."""
+    result = run_pipeline("endos", options())
+    rat = [row for row in result.rows if row["species"] == "rat"]
+    assert [(r["symbol"], r["source_gene_id"], r["status"], r["reason"]) for r in rat] == [
+        ("Arpp19", "ENSRNOG00000023086", "ok", ""),
+        ("Ensa", "ENSRNOG00000048617", "ok", ""),
+        ("LOC100360828", "ENSRNOG00000023086", "skipped", "same_transcript_as:RGD:71054"),
+    ]
+    arpp19, _, loc = rat
+    assert arpp19["transcript_id"] == loc["transcript_id"] == "ENSRNOT00000030221"
+    assert arpp19["other_candidates"] == "ENSRNOG00000063103"
+    assert (loc["seq_id"], loc["cds_length"]) == ("", "")
+    seq_ids = [r.seq_id for r in result.records]
+    assert len(seq_ids) == len(set(seq_ids)) == 16 and len(result.rows) == 17
+    assert Counter(column(result, "status")) == {"ok": 16, "skipped": 1}
+    # One ortholog has no Ensembl gene and is reached through NCBI.
+    (ncbi,) = [row for row in result.rows if row["route"] == "ncbi"]
+    assert (ncbi["species"], ncbi["symbol"], ncbi["transcript_id"]) == (
+        "xtropicalis", "arpp19", "NM_001037260.1")
+
+
+def test_forced_ncbi_route_on_mitochondrial_genes():
+    """mt:CoI by NCBI alone: no RefSeq mRNA exists, so each CDS comes from the
+    mitochondrial genome record and is translated with the mitochondrial code."""
+    result = run_pipeline("mt:CoI", options(routes=("ncbi",)))
+    rows = [row for row in result.rows if row["role"] == "ortholog"]
+    assert [(r["species"], r["genetic_code"], r["status"]) for r in rows] == [
+        ("human", "2", "ok"), ("mouse", "2", "ok"), ("rat", "2", "ok"),
+        ("zebrafish", "", "skipped"),  # its Alliance record has no NCBI_Gene cross-reference
+        ("yeast", "3", "ok"), ("yeast", "3", "ok"), ("yeast", "3", "ok")]
+    fetched = [r for r in rows if r["status"] == "ok"]
+    assert all(r["transcript_reason"] == "ncbi_mitochondrial_cds" for r in fetched)
+    assert all(r["source"] == "ncbi" and r["terminal_stop"] == "Y" for r in fetched)
+    assert not any("internal_stop" in r["qc_flags"] for r in fetched)
+    assert rows[0]["seq_id"] == "Hsap_NC_012920.1_cds_YP_003024028.1_3"
+    by_ensembl = run_pipeline("mt:CoI", options(species=(BY_TOKEN["human"],), reference=False))
+    assert result.records[1].cds == by_ensembl.records[0].cds
+
+
+def test_forced_ncbi_route_takes_mane_select():
+    result = run_pipeline("Cdk1", options(routes=("ncbi",), reference=False))
+    assert [(r["species"], r["transcript_id"], r["transcript_reason"]) for r in result.rows] == [
+        ("human", "NM_001786.5", "mane_select"), ("mouse", "NM_007659.4", "refseq_nm"),
+        ("rat", "NM_019296.2", "refseq_nm"), ("zebrafish", "NM_212564.2", "refseq_nm"),
+        ("xtropicalis", "NM_203577.1", "refseq_nm"), ("worm", "NM_001027576.6", "refseq_nm"),
+        ("yeast", "NM_001178508.3", "refseq_nm")]
+    # The same proteins as by Ensembl, and the same CDSs but for X. tropicalis, whose
+    # RefSeq mRNA differs from the genome at four silent positions.
+    by_ensembl = run_pipeline("Cdk1", options(reference=False))
+    for ncbi, ensembl in zip(result.records, by_ensembl.records, strict=True):
+        assert ncbi.analysis.protein_display == ensembl.analysis.protein_display
+        assert (ncbi.cds == ensembl.cds) == (ncbi.species.token != "xtropicalis")
 
 
 def test_orthologs_from_the_bulk_file(flybase_dir):

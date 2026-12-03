@@ -1,20 +1,30 @@
 """Reference files: the FlyBase bulk tables and the Alliance orthology file.
 
-These are downloaded on demand into a reference directory (``data/`` in a
-repository checkout) and are never committed. See SPEC.md section 3, stages 1 and 2.
+These are downloaded on demand into a reference directory and are never
+committed. The directory is ``resolve_reference_dir()``: an explicit path, then
+``WINGMAN_REFERENCE_DIR``, then ``./data`` if it exists (a repository checkout),
+then the per-user data directory. See SPEC.md section 3, stages 1 and 2.
+
+    python -m wingman.reference [--dir DIR] [--orthology] [--update | --release fb_YYYY_MM]
+
+downloads them; ``scripts/download_reference.py`` is the same command.
 """
 
 from __future__ import annotations
 
+import argparse
 import gzip
 import hashlib
+import os
 import re
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+import platformdirs
 
 from wingman import __version__
 
@@ -28,6 +38,9 @@ FLYBASE_TABLES: dict[str, tuple[str, re.Pattern[str]]] = {
     "fb_synonym": ("synonyms", re.compile(r"fb_synonym_(fb_\d{4}_\d{2})\.tsv\.gz")),
 }
 ORTHOLOGY_PATTERN = re.compile(r"ORTHOLOGY-ALLIANCE_COMBINED.*\.tsv\.gz")
+
+REFERENCE_DIR_ENV = "WINGMAN_REFERENCE_DIR"
+CHECKOUT_DIR = Path("data")  # relative to the working directory
 
 MIN_INTERVAL = 0.34  # seconds between requests: FlyBase documents 3 req/s
 GZIP_MAGIC = b"\x1f\x8b"
@@ -49,6 +62,23 @@ class ReferenceFile:
     path: Path
     release: str | None  # FlyBase "fb_2026_03" or Alliance "9.0.0"
     downloaded: bool  # False when an existing local copy was kept
+
+
+def resolve_reference_dir(directory: str | os.PathLike[str] | None = None) -> Path:
+    """Where the reference files are read from and downloaded to.
+
+    ``directory`` if given, then ``WINGMAN_REFERENCE_DIR``, then ``./data`` if
+    that directory exists (running from a checkout), then the per-user data
+    directory. The pipeline, the CLI, the app and the download command all use
+    this rule, so a download always lands where the next run looks.
+    """
+    if directory is not None:
+        return Path(directory)
+    if env := os.environ.get(REFERENCE_DIR_ENV, "").strip():
+        return Path(env)
+    if CHECKOUT_DIR.is_dir():
+        return CHECKOUT_DIR
+    return Path(platformdirs.user_data_dir("wingman"))
 
 
 def find_local(
@@ -80,10 +110,15 @@ def flybase_tables(directory: Path, release: str | None = None) -> dict[str, Pat
             flag = f" --release {release}" if release else ""
             raise ReferenceMissing(
                 f"{what} not found in {directory}. "
-                f"Run: python scripts/download_reference.py{flag}"
+                f"Run: python scripts/download_reference.py{flag}{_dir_flag(directory)}"
             )
         found[name] = path
     return found
+
+
+def _dir_flag(directory: Path) -> str:
+    """`` --dir DIR`` for the download command, unless it would pick ``directory`` itself."""
+    return "" if Path(directory) == resolve_reference_dir() else f" --dir {directory}"
 
 
 def orthology_file(directory: Path) -> Path:
@@ -92,7 +127,7 @@ def orthology_file(directory: Path) -> Path:
     if path is None:
         raise ReferenceMissing(
             f"Alliance orthology file not found in {directory}. "
-            "Run: python scripts/download_reference.py --orthology"
+            f"Run: python scripts/download_reference.py --orthology{_dir_flag(directory)}"
         )
     return path
 
@@ -267,3 +302,42 @@ def ensure_reference(
     finally:
         fetcher.close()
     return results
+
+
+def main(argv: list[str] | None = None) -> int:
+    """The download command (``python -m wingman.reference``, ``scripts/download_reference.py``)."""
+    from wingman.config import load_env
+
+    parser = argparse.ArgumentParser(
+        prog="download_reference",
+        description="Download the reference files wingman needs (skips files already present).")
+    parser.add_argument("--dir", type=Path, metavar="DIR",
+                        help=f"destination (default: ${REFERENCE_DIR_ENV}, else ./data if it "
+                             "exists, else the per-user data directory)")
+    parser.add_argument("--orthology", action="store_true",
+                        help="also download the Alliance bulk orthology file "
+                             "(offline ortholog lookup)")
+    parser.add_argument("--release", metavar="fb_YYYY_MM",
+                        help="FlyBase release to fetch instead of the current one")
+    parser.add_argument("--update", action="store_true",
+                        help="check for a newer release and download it if there is one")
+    parser.add_argument("--force", action="store_true", help="download again even if present")
+    args = parser.parse_args(argv)
+    if args.release and args.update:
+        parser.error("--release and --update cannot be combined")
+    load_env()
+    directory = resolve_reference_dir(args.dir)
+    print(f"reference directory: {directory}")
+    try:
+        files = ensure_reference(directory, orthology=args.orthology, release=args.release,
+                                 update=args.update, force=args.force, on_progress=print)
+    except ReferenceError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    for f in files:
+        print(f"{'downloaded' if f.downloaded else 'kept':<10} {f.path}  release={f.release}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

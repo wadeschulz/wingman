@@ -7,6 +7,7 @@ aligned residue becomes its original codon and every gap becomes ``---``.
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -21,6 +22,8 @@ PLACEHOLDER = "X"  # what the aligner sees for anything outside the 20 residues
 GAP_CODON = "---"
 GAP = "-"
 MAX_PAIRWISE_LENGTH = 10_000  # residues; pairwise time and memory grow with the product
+# The guide trees pyfamsa 0.7.0 accepts (tried: any other value is a ValueError there).
+GUIDE_TREES = ("upgma", "sl", "slink", "nj")
 
 REASONS = {"*": "stop", "U": "sec"}  # any other non-residue is "ambiguous"
 
@@ -71,6 +74,34 @@ class AlignParams:
     open_gap_score: float = -10.0  # pairwise
     extend_gap_score: float = -0.5  # pairwise
     end_gap_score: float = 0.0  # pairwise; 0 matches EMBOSS needle's free end gaps
+
+    def __post_init__(self) -> None:
+        if self.guide_tree not in GUIDE_TREES:
+            raise ValueError(f"guide tree must be one of {', '.join(GUIDE_TREES)}, "
+                             f"not {self.guide_tree!r}")
+        for name in ("open_gap_score", "extend_gap_score", "end_gap_score"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or not math.isfinite(value) or value > 0:
+                raise ValueError(f"{name} must be a finite number that is zero or negative, "
+                                 f"not {value!r}")
+
+    @classmethod
+    def from_penalties(cls, guide_tree: str | None = None, gap_open: float | None = None,
+                       gap_extend: float | None = None) -> AlignParams:
+        """Parameters from positive gap penalties, as EMBOSS needle and the command line
+        give them (``gap_open=10`` is ``open_gap_score=-10``). ``None`` keeps a default."""
+        changes: dict[str, str | float] = {}
+        if guide_tree is not None:
+            changes["guide_tree"] = guide_tree
+        for name, penalty in (("open_gap_score", gap_open), ("extend_gap_score", gap_extend)):
+            if penalty is None:
+                continue
+            if not math.isfinite(penalty) or penalty < 0:
+                raise ValueError(f"a gap penalty must be a finite number that is zero or "
+                                 f"positive, not {penalty!r}")
+            changes[name] = 0.0 - float(penalty)  # not -penalty: that gives -0.0 for 0
+        return cls(**changes)
 
     def key(self) -> str:
         return (f"{self.guide_tree}|{self.open_gap_score}|{self.extend_gap_score}"

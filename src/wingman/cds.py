@@ -18,13 +18,12 @@ from wingman.models import (
     TranscriptSelection,
     make_seq_id,
 )
-from wingman.transcripts import flybase_records
+from wingman.transcripts import flybase_records, ncbi_cds_id, parse_fasta
 
 REQUEST_FAILED = "request_failed"  # the request itself failed; nothing was cached
 
 _PROTEIN_ID = re.compile(r"\[protein_id=([^\]]+)\]")
 _LOCATION = re.compile(r"\[location=([^\]]+)\]")
-_PARTIAL = re.compile(r"\[partial=([^\]]+)\]")
 
 
 @dataclass(frozen=True)
@@ -54,7 +53,8 @@ def fetch_cds(
 
     NCBI and FlyBase give no separate protein, so those records have no
     translation check. An NCBI record takes its protein ID, and any partial-CDS
-    flags, from the FASTA header. A request that fails outright gives a
+    flags, from the FASTA header; a mitochondrial one is picked out of its
+    genome's CDS FASTA by record ID. A request that fails outright gives a
     ``CdsFailure`` with reason ``request_failed``; only ``CacheMiss`` is raised.
     """
     ensembl_ids = [c.transcript_id for s in selections for c in s.choices
@@ -143,10 +143,17 @@ def _ensembl(choice: TranscriptChoice, cds_results: dict[str, Result],
 
 
 def _ncbi(client: Client, choice: TranscriptChoice) -> _Fetched | str:
-    result = endpoints.ncbi_cds_fasta(client, choice.transcript_id)
+    """An mRNA's one CDS, or (``seq_region`` set) one CDS of a mitochondrial genome."""
+    genomic = choice.seq_region is not None
+    result = endpoints.ncbi_cds_fasta(client, choice.seq_region if genomic else
+                                      choice.transcript_id)
     if not result.ok:
         return result.reason or "ncbi_error"
     records = parse_fasta(result.data)
+    if genomic:
+        records = [r for r in records if ncbi_cds_id(r[0]) == choice.transcript_id]
+        if not records:
+            return "not_returned"
     if len(records) != 1:
         return "ncbi_cds_count"  # an mRNA accession carries exactly one CDS
     header, sequence = records[0]
@@ -157,29 +164,20 @@ def _ncbi(client: Client, choice: TranscriptChoice) -> _Fetched | str:
 
 
 def _ncbi_partial(header: str) -> tuple[str, ...]:
-    """Incomplete-end flags from ``[partial=5',3']`` or ``[location=<1..>897]``."""
-    partial = _PARTIAL.search(header)
+    """Incomplete-end flags from the header's location: ``<`` before the start means
+    the 5' end is missing, ``>`` before the end the 3' end.
+
+    Real partial RefSeq mRNAs read ``[location=<1..516]``, ``[location=1..>900]``
+    and ``[location=<1..>474]``; there is no separate partial tag.
+    """
     location = _LOCATION.search(header)
-    ends = partial.group(1) if partial else ""
     span = location.group(1) if location else ""
     flags = []
-    if "5'" in ends or "<" in span:
+    if "<" in span:
         flags.append("cds_5prime_incomplete")
-    if "3'" in ends or ">" in span:
+    if ">" in span:
         flags.append("cds_3prime_incomplete")
     return tuple(flags)
-
-
-def parse_fasta(text: str) -> list[tuple[str, str]]:
-    """``(header without ">", sequence)`` for each FASTA record."""
-    records: list[tuple[str, list[str]]] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if line.startswith(">"):
-            records.append((line[1:], []))
-        elif line and records:
-            records[-1][1].append(line)
-    return [(header, "".join(lines)) for header, lines in records]
 
 
 def _flybase(client: Client, mapping: GeneMapping, choice: TranscriptChoice,

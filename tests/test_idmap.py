@@ -5,6 +5,7 @@ import json
 import httpx
 import pytest
 
+from wingman import endpoints as ep
 from wingman.http import Client, RateLimiter
 from wingman.idmap import is_primary_region, map_orthologs, reference_mapping
 from wingman.models import REFERENCE_ROUTE, ROUTES, Ortholog, ResolvedGene
@@ -14,6 +15,7 @@ from wingman.species import ALL_SPECIES, BY_TOKEN, FLY
 CDK1 = "FBgn0004106"
 TIN = "FBgn0004110"
 MT_COI = "FBgn0013674"
+ENDOS = "FBgn0061515"
 
 HUMAN = BY_TOKEN["human"]
 RAT = BY_TOKEN["rat"]
@@ -210,6 +212,41 @@ def test_every_recorded_same_species_gene_is_on_a_primary_region(offline_client)
                  + fetch_orthologs(offline_client, MT_COI))
     assert all("primary chromosome" not in note
                for m in map_orthologs(offline_client, orthologs) for note in m.notes)
+
+
+def test_primary_chromosome_tie_break_on_real_records(offline_client):
+    """Human HLA-A: /xrefs/symbol gives the gene on chromosome 6 and seven copies on
+    MHC haplotype regions."""
+    hla = ortholog(HUMAN, "HGNC:4931", "HLA-A")
+    (m,) = map_orthologs(offline_client, [hla], ("ensembl_xref",))
+    assert (m.route, m.source_gene_id) == ("ensembl_xref", "ENSG00000206503")
+    assert len(m.other_candidates) == 7 and m.ncbi_gene_id == "3105"
+    assert m.notes == ((
+        "ensembl_xref: 8 homo_sapiens genes; took ENSG00000206503 (the only one on a "
+        f"primary chromosome), not {', '.join(m.other_candidates)}"),)
+    regions = {g: r.data["seq_region_name"]
+               for g, r in ep.ensembl_lookup(offline_client, [m.source_gene_id,
+                                                              *m.other_candidates]).items()}
+    assert regions.pop("ENSG00000206503") == "6"
+    assert all(name.startswith("HSCHR6_MHC_") for name in regions.values())
+    assert not any(is_primary_region(HUMAN, name) for name in regions.values())
+    # By the default routes the Alliance record names the chromosome 6 gene alone.
+    (default,) = map_orthologs(offline_client, [hla])
+    assert (default.route, default.source_gene_id, default.other_candidates) == (
+        "alliance_xref", "ENSG00000206503", ())
+
+
+def test_two_cross_references_on_primary_chromosomes_on_real_records(offline_client):
+    """Rat Arpp19 has two current Ensembl genes; a second RGD gene shares the first."""
+    mappings = by_symbol(map_orthologs(offline_client, fetch_orthologs(offline_client, ENDOS)))
+    arpp19, loc = mappings["rat", "Arpp19"], mappings["rat", "LOC100360828"]
+    assert (arpp19.source_gene_id, arpp19.other_candidates) == (
+        "ENSRNOG00000023086", ("ENSRNOG00000063103",))
+    assert arpp19.notes == ((
+        "alliance_xref: 2 rattus_norvegicus genes; took ENSRNOG00000023086 (the lowest ID "
+        "of 2 on primary chromosomes), not ENSRNOG00000063103"),)
+    assert (loc.gene_curie, loc.source_gene_id, loc.other_candidates) == (
+        "RGD:2321330", "ENSRNOG00000023086", ())
 
 
 # ---------------------------------------------------------------------- mock transports

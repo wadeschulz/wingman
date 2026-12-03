@@ -10,7 +10,7 @@ from wingman import endpoints as ep
 from wingman.http import CacheMiss, Client, RateLimiter
 from wingman.models import REFERENCE_ROUTE, GeneMapping
 from wingman.species import BY_TOKEN, FLY
-from wingman.transcripts import flybase_records, select_transcripts
+from wingman.transcripts import flybase_records, parse_fasta, select_transcripts
 
 CDK1_GENES = [
     ("fly", "FBgn0004106", "FBtr0080051", None, "FBpp0079641", "BDGP6.54", "2L"),
@@ -83,7 +83,7 @@ def flybase_body(isoforms, region="2L"):
 
 
 def mock_client(tmp_path, *, genes=(), cds=None, protein=None, flybase=None, links=None,
-                accessions=None, fasta=None, broken=()):
+                accessions=None, fasta=None, mane=(), ncbi_genes=None, broken=()):
     """A client on canned services. ``broken`` lists URL fragments that answer HTTP 500."""
     genes = {g["id"]: g for g in genes}
     sequences = {"cds": cds or {}, "protein": protein or {}}
@@ -116,10 +116,20 @@ def mock_client(tmp_path, *, genes=(), cds=None, protein=None, flybase=None, lin
             if params["id"] in (links or {}):
                 linkset["linksetdbs"] = [{"dbto": "nuccore", "links": links[params["id"]]}]
             return httpx.Response(200, json={"linksets": [linkset]})
+        if path.endswith("/esummary.fcgi") and params["db"] == "gene":
+            uid = params["id"]
+            record = (ncbi_genes or {}).get(uid, {"geneticsource": "genomic", "genomicinfo": [
+                {"chrloc": "1", "chraccver": "NC_000001.11"}]})
+            return httpx.Response(200, json={"result": {"uids": [uid], uid: record}})
         if path.endswith("/esummary.fcgi"):
             uid = params["id"]
             return httpx.Response(200, json={"result": {
                 "uids": [uid], uid: {"uid": uid, "accessionversion": accessions[uid]}}})
+        if path.endswith("/esearch.fcgi"):
+            assert '"MANE Select"[Keyword]' in params["term"]
+            hits = [uid for uid in mane if f"{uid}[uid]" in params["term"]]
+            return httpx.Response(200, json={"esearchresult": {
+                "count": str(len(hits)), "idlist": hits}})
         if path.endswith("/efetch.fcgi"):
             return httpx.Response(200, text=(fasta or {}).get(params["id"], "Error: bad id\n"))
         raise AssertionError(f"unexpected request {url}")
@@ -186,6 +196,61 @@ def test_all_transcripts_returns_every_coding_transcript_canonical_first(offline
     # Without the option, the same gene gives the canonical transcript alone.
     (single,) = select_transcripts(offline_client, [human])
     assert single.choices == selection.choices[:1]
+
+
+def ncbi_selection(client, token, gene_id, **kw):
+    (selection,) = select_transcripts(client, [mapping(token, gene_id, "ncbi")], **kw)
+    return selection
+
+
+def test_ncbi_mane_select_on_real_records(offline_client):
+    """Human CDK1 (gene 983): five NM_ and two XM_; NM_001786.5 is MANE Select."""
+    selection = ncbi_selection(offline_client, "human", "983")
+    (choice,) = selection.choices
+    assert (choice.transcript_id, choice.reason, choice.genetic_code) == (
+        "NM_001786.5", "mane_select", 1)
+    assert selection.notes == ((
+        "NCBI gene 983: 7 RefSeq mRNAs (NM_001786.5, NM_033379.5, NM_001170406.1, "
+        "NM_001170407.2, NM_001320918.1, XM_005270303.4, XM_054367252.1); "
+        "took NM_001786.5 (MANE Select)"),)
+    everything = ncbi_selection(offline_client, "human", "983", all_transcripts=True)
+    ids = [c.transcript_id for c in everything.choices]
+    assert ids[0] == "NM_001786.5" and len(ids) == 7
+    assert [i[:3] for i in ids] == ["NM_"] * 5 + ["XM_"] * 2
+    lengths = {i: len(parse_fasta(ep.ncbi_cds_fasta(offline_client, i).data)[0][1]) for i in ids}
+    for kind in (ids[1:5], ids[5:]):  # after MANE Select: longest CDS first within a kind
+        assert [lengths[i] for i in kind] == sorted((lengths[i] for i in kind), reverse=True)
+    assert len(set(lengths.values())) > 1
+
+
+def test_ncbi_longest_cds_on_real_records(offline_client):
+    """Mouse Arpp19 (gene 59046): six NM_; the longest CDS is not the lowest accession."""
+    selection = ncbi_selection(offline_client, "mouse", "59046")
+    assert chosen(selection) == [("NM_001142655.1", "refseq_nm")]
+    assert selection.notes[-1].endswith(
+        "took NM_001142655.1 (the longest CDS among NM_, 438 nt)")
+    assert "NM_021548.4" in selection.notes[-1]  # the lowest accession, with a shorter CDS
+    # Rat Cdk1 has one NM_ and two XM_: the NM_ is taken without measuring anything.
+    rat = ncbi_selection(offline_client, "rat", "54237")
+    assert chosen(rat) == [("NM_019296.2", "refseq_nm")]
+    assert rat.notes[-1].endswith("took NM_019296.2 (the lowest NM_ accession)")
+
+
+def test_ncbi_mitochondrial_genes_on_real_records(offline_client):
+    """MT-CO1 has no RefSeq mRNA anywhere; its CDS is on the mitochondrial genome."""
+    genes = [("human", "4512", "NC_012920.1_cds_YP_003024028.1_3", 2),
+             ("mouse", "17708", "NC_005089.1_cds_NP_904330.1_3", 2),
+             ("rat", "26195", "NC_001665.2_cds_YP_665631.1_3", 2),
+             ("yeast", "854598", "NC_001224.1_cds_NP_009305.1_1", 3)]
+    for token, gene_id, cds_id, code in genes:
+        assert ep.ncbi_refseq_rna_uids(offline_client, gene_id).data["linksets"] == [
+            {"dbfrom": "gene", "ids": [gene_id]}]
+        summary = ep.ncbi_gene_summary(offline_client, gene_id).data["result"][gene_id]
+        assert summary["geneticsource"] == "mitochondrion"
+        (choice,) = ncbi_selection(offline_client, token, gene_id).choices
+        assert (choice.transcript_id, choice.genetic_code, choice.reason) == (
+            cds_id, code, "ncbi_mitochondrial_cds")
+        assert choice.seq_region == summary["genomicinfo"][0]["chraccver"] == cds_id[:11]
 
 
 def test_ncbi_route(offline_client):
@@ -351,17 +416,118 @@ ACCESSIONS = {"1": "XM_000000100.1", "2": "NR_000000001.1", "3": "NM_000000300.2
               "4": "NM_000000200.5", "5": "XR_000000002.1", "6": "NM_000001000.1"}
 
 
+def cds_fasta(lengths):
+    """NCBI CDS FASTA bodies, one CDS of the given length per mRNA accession."""
+    return {accession: f">lcl|{accession}_cds_NP_1.1_1 [protein_id=NP_1.1] "
+                       f"[location=1..{length}] [gbkey=CDS]\n{'A' * length}\n"
+            for accession, length in lengths.items()}
+
+
+def chosen(selection):
+    return [(c.transcript_id, c.reason) for c in selection.choices]
+
+
 def test_ncbi_prefers_nm_then_the_lowest_accession(tmp_path):
+    """With no MANE Select and no readable CDS, the order is NM_, then the accession."""
     client = mock_client(tmp_path, links={"77": list(ACCESSIONS)}, accessions=ACCESSIONS)
     gene_77 = mapping("human", "77", "ncbi")
     (selection,) = select_transcripts(client, [gene_77])
     (choice,) = selection.choices
     assert (choice.transcript_id, choice.reason, choice.genetic_code) == (
         "NM_000000200.5", "refseq_nm", 1)
-    assert len(selection.notes) == 1 and "4 RefSeq mRNAs" in selection.notes[0]
+    assert sum("NCBI CDS of NM_" in note for note in selection.notes) == 3
+    assert "4 RefSeq mRNAs" in selection.notes[-1]
+    assert "took NM_000000200.5 (the lowest NM_ accession)" in selection.notes[-1]
     (everything,) = select_transcripts(client, [gene_77], all_transcripts=True)
     assert [c.transcript_id for c in everything.choices] == [
         "NM_000000200.5", "NM_000000300.2", "NM_000001000.1", "XM_000000100.1"]
+
+
+def test_ncbi_prefers_the_longest_cds_within_a_kind(tmp_path):
+    """A longer XM_ never beats an NM_; among the NM_, the longest CDS wins, then the ID."""
+    fasta = cds_fasta({"NM_000000200.5": 300, "NM_000000300.2": 600, "NM_000001000.1": 600,
+                       "XM_000000100.1": 900})
+    client = mock_client(tmp_path, links={"77": list(ACCESSIONS)}, accessions=ACCESSIONS,
+                         fasta=fasta)
+    gene_77 = mapping("mouse", "77", "ncbi")
+    (selection,) = select_transcripts(client, [gene_77])
+    assert chosen(selection) == [("NM_000000300.2", "refseq_nm")]
+    assert selection.notes == ((
+        "NCBI gene 77: 4 RefSeq mRNAs (NM_000000200.5, NM_000000300.2, NM_000001000.1, "
+        "XM_000000100.1); took NM_000000300.2 (the longest CDS among NM_, 600 nt)"),)
+    (everything,) = select_transcripts(client, [gene_77], all_transcripts=True)
+    assert chosen(everything) == [
+        ("NM_000000300.2", "refseq_nm"), ("NM_000001000.1", "all_transcripts"),
+        ("NM_000000200.5", "all_transcripts"), ("XM_000000100.1", "all_transcripts")]
+
+
+def test_ncbi_prefers_mane_select_for_human_only(tmp_path):
+    fasta = cds_fasta({"NM_000000200.5": 300, "NM_000000300.2": 600, "NM_000001000.1": 900,
+                       "XM_000000100.1": 900})
+    services = {"links": {"77": list(ACCESSIONS)}, "accessions": ACCESSIONS, "fasta": fasta,
+                "mane": ["4"]}  # UID 4 is NM_000000200.5, the shortest
+    (human,) = select_transcripts(mock_client(tmp_path / "a", **services),
+                                  [mapping("human", "77", "ncbi")])
+    assert chosen(human) == [("NM_000000200.5", "mane_select")]
+    assert "took NM_000000200.5 (MANE Select)" in human.notes[-1]
+    (everything,) = select_transcripts(mock_client(tmp_path / "b", **services),
+                                       [mapping("human", "77", "ncbi")], all_transcripts=True)
+    assert chosen(everything) == [
+        ("NM_000000200.5", "mane_select"), ("NM_000001000.1", "all_transcripts"),
+        ("NM_000000300.2", "all_transcripts"), ("XM_000000100.1", "all_transcripts")]
+    # Another species is never asked about MANE; the mock would report the same UID.
+    (mouse,) = select_transcripts(mock_client(tmp_path / "c", **services),
+                                  [mapping("mouse", "77", "ncbi")])
+    assert chosen(mouse) == [("NM_000001000.1", "refseq_nm")]
+
+
+def test_ncbi_mane_search_failure_falls_back_to_length(tmp_path):
+    fasta = cds_fasta({"NM_000000200.5": 300, "NM_000000300.2": 600, "NM_000001000.1": 450})
+    client = mock_client(tmp_path, links={"77": ["3", "4", "6"]}, accessions=ACCESSIONS,
+                         fasta=fasta, mane=["4"], broken=["esearch"])
+    (selection,) = select_transcripts(client, [mapping("human", "77", "ncbi")])
+    assert chosen(selection) == [("NM_000000300.2", "refseq_nm")]
+    assert "MANE Select search failed" in selection.notes[0]
+
+
+def test_ncbi_single_mrna_needs_no_further_request(tmp_path):
+    client = mock_client(tmp_path, links={"77": ["3", "2"]}, accessions=ACCESSIONS,
+                         broken=["esearch", "efetch"])
+    (selection,) = select_transcripts(client, [mapping("human", "77", "ncbi")])
+    assert chosen(selection) == [("NM_000000300.2", "refseq_nm")] and selection.notes == ()
+
+
+MITO_FASTA = (
+    ">lcl|NC_000099.1_cds_YP_000000001.1_1 [gene=ND1] [db_xref=GeneID:76] "
+    "[protein_id=YP_000000001.1] [location=1..9] [gbkey=CDS]\nATAAAATAA\n"
+    ">lcl|NC_000099.1_cds_YP_000000002.1_2 [gene=COX1] [db_xref=GeneID:77,HGNC:HGNC:1] "
+    "[protein_id=YP_000000002.1] [location=20..31] [gbkey=CDS]\nATGTGAAAAAGA\n")
+MITO_GENE = {"geneticsource": "mitochondrion",
+             "genomicinfo": [{"chrloc": "MT", "chraccver": "NC_000099.1"}]}
+
+
+def test_ncbi_mitochondrial_gene_comes_from_the_genome_record(tmp_path):
+    client = mock_client(tmp_path, ncbi_genes={"77": MITO_GENE},
+                         fasta={"NC_000099.1": MITO_FASTA})
+    human, yeast = select_transcripts(
+        client, [mapping("human", "77", "ncbi"), mapping("yeast", "77", "ncbi")])
+    (choice,) = human.choices
+    assert (choice.source, choice.transcript_id, choice.seq_region, choice.reason) == (
+        "ncbi", "NC_000099.1_cds_YP_000000002.1_2", "NC_000099.1", "ncbi_mitochondrial_cds")
+    assert (choice.genetic_code, yeast.choices[0].genetic_code) == (2, 3)
+    assert human.reason is None and "mitochondrial genome NC_000099.1" in human.notes[0]
+
+
+def test_ncbi_mitochondrial_gene_missing_from_its_genome(tmp_path):
+    client = mock_client(tmp_path, ncbi_genes={"78": MITO_GENE, "79": {
+        "geneticsource": "mitochondrion", "genomicinfo": []}},
+        fasta={"NC_000099.1": MITO_FASTA})
+    absent, no_accession = select_transcripts(
+        client, [mapping("human", "78", "ncbi"), mapping("human", "79", "ncbi")])
+    assert absent.choices == () and absent.reason == "no_refseq_rna"
+    assert "NC_000099.1 has no CDS for it" in absent.notes[-1]
+    assert no_accession.reason == "no_refseq_rna"
+    assert "no genomic accession" in no_accession.notes[-1]
 
 
 def test_ncbi_uses_xm_only_without_an_nm(tmp_path):
@@ -378,9 +544,10 @@ def test_ncbi_never_uses_non_coding_rna(tmp_path):
 
 
 def test_ncbi_gene_without_refseq_rna(tmp_path):
-    client = mock_client(tmp_path)
+    client = mock_client(tmp_path)  # the gene summary says it is a nuclear gene
     (selection,) = select_transcripts(client, [mapping("human", "77", "ncbi")])
     assert selection.choices == () and selection.reason == "no_refseq_rna"
+    assert selection.notes == ("NCBI gene 77 has no RefSeq RNA",)
 
 
 def test_ncbi_request_failure_does_not_raise(tmp_path):

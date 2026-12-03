@@ -4,7 +4,11 @@ Real records come from the pipeline run offline on the recorded cache (needs
 the FlyBase tables of the pinned release in data/); edge cases are synthetic.
 """
 
+import math
 import random
+import re
+import shutil
+import subprocess
 from dataclasses import replace
 from functools import cache
 from pathlib import Path
@@ -16,7 +20,7 @@ from Bio.Seq import Seq
 import wingman.align as align_module
 from conftest import FIXTURES, FLYBASE_RELEASE
 from wingman import qc
-from wingman.align import AlignParams, align, alignment_key, msa, pairwise
+from wingman.align import GUIDE_TREES, AlignParams, align, alignment_key, msa, pairwise
 from wingman.align.stats import (
     GAPPED,
     IDENTICAL,
@@ -320,6 +324,35 @@ def test_parameters_are_recorded_and_change_the_key():
         alignment_key(records, "pairwise")
 
 
+def test_every_guide_tree_is_accepted_by_famsa_and_no_other():
+    records = run("tin").records
+    for guide_tree in GUIDE_TREES:
+        alignment = align(records, "msa", AlignParams(guide_tree=guide_tree))
+        assert f"guide tree {guide_tree}" in alignment.aligner
+        check_invariants(alignment)
+    for bad in ("UPGMA", "mst", "parttree", ""):
+        with pytest.raises(ValueError, match="guide tree must be one of"):
+            AlignParams(guide_tree=bad)
+
+
+def test_gap_scores_are_validated_and_used():
+    for name in ("open_gap_score", "extend_gap_score", "end_gap_score"):
+        for bad in (1.0, math.nan, -math.inf, "10", True):
+            with pytest.raises(ValueError, match=name):
+                AlignParams(**{name: bad})
+    assert AlignParams.from_penalties() == AlignParams()
+    assert AlignParams.from_penalties("nj", 12, 1) == AlignParams("nj", -12.0, -1.0)
+    assert str(AlignParams.from_penalties(gap_open=0).open_gap_score) == "0.0"  # not -0.0
+    for bad in (-1.0, math.nan, math.inf):
+        with pytest.raises(ValueError, match="gap penalty"):
+            AlignParams.from_penalties(gap_extend=bad)
+    # A dearer gap opening leaves fewer gaps between fly tin and its first ortholog.
+    records = run("tin").records
+    default = align(records, "pairwise").pairwise
+    harsh = align(records, "pairwise", AlignParams.from_penalties(gap_open=25)).pairwise
+    assert harsh.gap_openings < default.gap_openings
+
+
 # ------------------------------------------------------------------------ statistics
 
 
@@ -437,6 +470,62 @@ def test_low_identity_warning():
     assert not align(run("Cdk1").records, "pairwise").warnings
 
 
+def unrelated_pairs():
+    """Fly Cdk1 against the cytochrome oxidase and the NK homeobox rows: no homology."""
+    cdk1 = run("Cdk1").records[0]
+    return [(cdk1, other) for other in
+            (*run("mt:CoI").records, *run("tin", stringency="all").records)]
+
+
+def test_low_coverage_warning():
+    # Free end gaps let two unrelated proteins overlap on a few columns, where identity
+    # means nothing: fly Cdk1 against human MT-CO1 is 1 identical column of 3.
+    cdk1, co1 = run("Cdk1").records[0], run("mt:CoI").records[1]
+    alignment = align([cdk1, co1], "pairwise")
+    stats = alignment.pairwise
+    assert (stats.aligned, stats.identical) == (3, 1)
+    assert stats.low_coverage and not stats.low_identity
+    (warning,) = alignment.warnings
+    assert warning.startswith("low coverage (3 aligned columns: 1% of Dmel_")
+    assert co1.seq_id in warning and "unrelated" in warning
+    # Both warnings can fire, low identity first.
+    both = align([cdk1, run("tin").records[1]], "pairwise")
+    assert both.pairwise.low_identity and both.pairwise.low_coverage
+    assert [w.split(" (")[0] for w in both.warnings] == ["low identity", "low coverage"]
+    # The rule needs both sequences to be poorly covered. A short protein inside a long
+    # one is one domain of a real ortholog, not a sign of unrelated sequences.
+    a, b = rows_from(["MKTAYIAKQR" + "-" * 30, "MKTAYIAKQR" + "W" * 30])
+    assert not pairwise_stats(a, b, 0.0).low_coverage
+    a, b = rows_from(["A" * 11 + "MKTAYIAKQR" + "-" * 11, "-" * 11 + "MKTAYIAKQR" + "W" * 11])
+    assert pairwise_stats(a, b, 0.0).low_coverage  # 10 of 21 residues in each
+
+
+def test_low_coverage_never_fires_on_a_recorded_ortholog_pair():
+    # The threshold comes from these measurements (SPEC.md section 4, Statistics).
+    best = []
+    for query, kw in (("Cdk1", {}), ("mt:CoI", {}), ("tin", {}), ("tin", {"stringency": "all"})):
+        records = run(query, **kw).records
+        for other in records[1:]:
+            stats = align(records, "pairwise", pair=(records[0].seq_id, other.seq_id)).pairwise
+            assert not stats.low_coverage, other.seq_id
+            best.append(max(stats.coverage_a, stats.coverage_b))
+    assert len(best) == 95 and min(best) == pytest.approx(0.58, abs=0.005)
+
+
+def test_unrelated_pairs_mostly_warn():
+    flagged = {"low_coverage": 0, "either": 0}
+    pairs = unrelated_pairs()
+    for a, b in pairs:
+        stats = align([a, b], "pairwise").pairwise
+        flagged["low_coverage"] += stats.low_coverage
+        flagged["either"] += stats.low_coverage or stats.low_identity
+    # Not a detector of non-homology: a few unrelated pairs align over most of one
+    # sequence at just over 30% identity and get neither warning.
+    assert len(pairs) == 78
+    assert flagged["low_coverage"] / len(pairs) > 0.6
+    assert flagged["either"] / len(pairs) > 0.85
+
+
 # -------------------------------------------------------------------- agreement test
 
 
@@ -512,3 +601,52 @@ def test_aligned_fasta_round_trips():
         assert "".join(c for c in cells if c != "---") == "".join(analysis.codons)
     assert protein_aligned_text(alignment).startswith(
         ">Dmel_FBtr0100861 species=fly symbol=mt:CoI\n")
+
+
+# ------------------------------------------------------- independent check (EMBOSS)
+
+
+def needle(tmp_path, a, b, aformat):
+    """Run EMBOSS needle on the aligner input of two records; returns its output."""
+    if shutil.which("needle") is None:
+        pytest.fail("EMBOSS needle is not on PATH. The -m emboss tests need an EMBOSS "
+                    "install (it is not a wingman dependency); add its bin directory to PATH.")
+    for name, record in (("a", a), ("b", b)):
+        (tmp_path / f"{name}.fasta").write_text(f">{name}\n{aligner_input(record)[0]}\n")
+    out = tmp_path / f"needle.{aformat}"
+    done = subprocess.run(
+        ["needle", "-auto", "-asequence", str(tmp_path / "a.fasta"),
+         "-bsequence", str(tmp_path / "b.fasta"), "-gapopen", "10", "-gapextend", "0.5",
+         "-datafile", "EBLOSUM62", "-aformat3", aformat, "-outfile", str(out)],
+        capture_output=True, text=True, timeout=120, check=False)
+    assert done.returncode == 0, done.stderr
+    return out.read_text()
+
+
+@pytest.mark.emboss
+@pytest.mark.parametrize("pair, score", [
+    ((("fly", "tin"), ("human", "NKX2-5")), 246.5),
+    ((("mouse", "Nkx2-5"), ("human", "NKX2-5")), 1469.0),
+])
+def test_pairwise_alignment_is_identical_to_emboss_needle(tmp_path, pair, score):
+    """SPEC.md section 7, "Independent check". Run with ``pytest -m emboss``."""
+    everything = {(r.species.token, r.mapping.symbol): r
+                  for r in run("tin", stringency="all").records}
+    a, b = (everything[key] for key in pair)
+    ours = align([a, b], "pairwise", pair=(a.seq_id, b.seq_id))
+    assert ours.params == AlignParams() and ours.pairwise.score == score
+
+    theirs = parse_fasta(needle(tmp_path, a, b, "fasta"))
+    # Every column: the aligned rows are the same strings.
+    assert theirs["a"] == "".join(c.aa_aligner for c in ours.rows[0].cells)
+    assert theirs["b"] == "".join(c.aa_aligner for c in ours.rows[1].cells)
+
+    report = needle(tmp_path, a, b, "srspair")
+    def figure(label):
+        return re.search(rf"^# {label}:\s+(\S+)", report, re.MULTILINE).group(1)
+    stats = ours.pairwise
+    assert int(figure("Length")) == stats.length
+    assert figure("Identity") == f"{stats.identical}/{stats.length}"
+    assert figure("Similarity") == f"{stats.similar}/{stats.length}"
+    assert figure("Gaps") == f"{stats.gaps}/{stats.length}"
+    assert float(figure("Score")) == stats.score

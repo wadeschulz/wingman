@@ -35,8 +35,11 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["live: calls real external APIs; run on demand with -m live"]
-addopts = "-m 'not live'"
+markers = [
+    "live: calls real external APIs; run on demand with -m live",
+    "emboss: compares with EMBOSS needle, which must be on PATH; run on demand with -m emboss",
+]
+addopts = "-m 'not live and not emboss'"
 
 [tool.ruff]
 src = ["src", "tests"]
