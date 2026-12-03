@@ -8,7 +8,7 @@ wingman: a Python tool that takes a *D. melanogaster* gene symbol, fetches ortho
 
 ## Status
 
-Phase 0 in `SPEC.md` section 8 is in progress. `wingman.reference` and `scripts/download_reference.py` exist (reference-file download, with tests). No pipeline code exists yet; the next Phase 0 step is `http.py`. All decisions in section 9 are settled.
+Phase 0 in `SPEC.md` section 8 is in progress. Done so far: `wingman.reference` with `scripts/download_reference.py` (reference-file download), `wingman.config` (`.env` loading), raw Alliance fixtures for `Cdk1`, the logos, and a first `README.md`. No pipeline code exists yet. The next Phase 0 step is `http.py`; the remaining steps are listed in `SPEC.md` section 8. `TODO.md` holds open items outside the phase plan. All decisions in section 9 are settled.
 
 The project is named **wingman**. The package will live at `src/wingman/`. The logo SVGs are tracked in `assets/`; `python scripts/generate_logo.py` regenerates them (deterministic output).
 
@@ -23,13 +23,13 @@ Reference files (FlyBase symbol tables) are not in the repository. Download them
 
 ```
 python scripts/download_reference.py              # add --orthology for the Alliance bulk file, --update for a newer release
-pytest tests/test_reference.py
+pytest                                            # offline; passes today
 ```
 
 Planned commands, valid once the phases that create them are done:
 
 ```
-pytest                       # offline; uses tests/fixtures/http as the cache
+pytest                       # will also use tests/fixtures/http as the offline cache
 pytest -m live               # live API contract tests, on demand only
 wingman Cdk1 --align msa --html --out out/
 streamlit run app/streamlit_app.py
@@ -38,20 +38,22 @@ streamlit run app/streamlit_app.py
 ## Layout
 
 - `src/wingman/`: the package. `pyproject.toml` is the single dependency list; `environment.yml` installs from it.
-- `data/`: generated inputs, outputs, and downloaded reference files (the FlyBase tables, the offline orthology file). Contents are git-ignored; write run outputs here, not in the repository root. Never commit reference files, trimmed or whole; the pipeline and tests read them from here and never download them.
+- `data/`: generated inputs, outputs, and downloaded reference files (the FlyBase tables, the offline orthology file). Contents are git-ignored; write run outputs here, not in the repository root. Never commit reference files, trimmed or whole; the pipeline and tests read them from here and never download them. Whole-pipeline tests are pinned to FlyBase release `fb_2026_03` (`download_reference.py --release fb_2026_03`).
+- `.env`: optional local settings (`NCBI_API_KEY`, `NCBI_EMAIL`, `WINGMAN_CACHE_DIR`), git-ignored; `.env.example` is the tracked template. Never read, print, or commit `.env` values. Entry points call `wingman.config.load_env()`; library code reads `os.environ`.
 - `scripts/`: thin command-line wrappers around the package (`download_reference.py`) and the standalone `generate_logo.py`.
-- `assets/`: tracked logo SVGs for the app and the README.
+- `assets/`: tracked logos for the app and the README. `generate_logo.py --png` renders `social-preview.png` with headless Firefox; do not use cairosvg, which drops the logo's SVG filters.
 - `tests/fixtures/`: tracked. `alliance/` and `ensembl/` hold raw API responses from the spec review (see its `README.md`).
 
 ## Rules
 
+- **Branching.** One branch per phase (`phase-0-setup` now). Commit there; merge into `main` only when the phase's acceptance check passes. Do not commit directly to `main`.
 - **Phase order.** Phases 0–4 and 8 are sequential; do not start one until the previous acceptance check passes. Phases 5–7 are optional.
 - **Library first.** All logic lives in the `wingman` package. `cli.py` and `app/streamlit_app.py` stay thin.
 - **Two entry points.** `run_pipeline()` covers fetching (stages 1–5). `align()` is separate and re-runs on selection, mode, or pair changes. Never make alignment a pipeline step.
 - **No network in tests.** Default tests run with the offline cache and must fail on a cache miss.
 - **Outbound requests.** Respect the per-host limits in `SPEC.md` section 2 (FlyBase and NCBI: 3 req/s). Send a generic User-Agent. Never put a name, email, or machine detail in a request unless `NCBI_EMAIL` / `NCBI_API_KEY` are set by the user.
 - **Do not trust an empty 200.** Alliance and Ensembl return HTTP 200 with empty bodies for wrong parameters and unknown IDs. Diff requested against returned IDs and record a reason for every miss.
-- **Verify before relying on an endpoint.** The first draft of the spec had wrong paths from memory. Anything marked `[unverified]` needs a live check first.
+- **Verify before relying on an endpoint.** The first draft of the spec had wrong paths from memory. Anything marked `[unverified]` needs a live check first. Exception: the Ensembl and NCBI rate figures are deliberately left untested (decided 2026-12-03); do not probe rate limits.
 
 ## Facts that are easy to get wrong
 

@@ -1,6 +1,6 @@
 # wingman spec: Drosophila gene symbol → ortholog CDSs, codon alignment, and viewer
 
-Revision 3 (2026-12-03). Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** still needs a Phase 0 check.
+Revision 3 (2026-12-03). Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
 
 ## 1. Overview
 
@@ -91,7 +91,7 @@ Primary source: FlyBase bulk tables (deterministic, offline after first download
 - `https://s3ftp.flybase.org/releases/current/precomputed_files/genes/fbgn_annotation_ID_fb_YYYY_MM.tsv.gz` **[live]** (an unversioned `fbgn_annotation_ID.tsv.gz` also exists; the versioned name is used so the release is on the file). Columns: `gene_symbol, organism_abbreviation, primary_FBgn#, secondary_FBgn#(s), annotation_ID, secondary_annotation_ID(s)`. It covers annotated genes only.
 - Synonyms: `…/precomputed_files/synonyms/fb_synonym_fb_YYYY_MM.tsv.gz`. Only the versioned filename exists. Both filenames are discovered from the directory listings **[live]**. Columns: `primary_FBid, organism_abbreviation, current_symbol, current_fullname, fullname_synonym(s), symbol_synonym(s)`; it covers every FlyBase object type, so filter to `FBgn` and `Dmel`.
 - Both files start with `##` comment lines, and the column header is itself a `##` line.
-- The tables are read from a reference directory, which is a `run_pipeline` option (`data/` in a repository checkout). They are never committed and are not stored in the SQLite cache. `wingman.reference.ensure_reference()` downloads whatever is missing and makes no request for a file that is already present; `scripts/download_reference.py` is its command-line wrapper (`--update` fetches a newer release, `--orthology` adds the Alliance file from stage 2, `--force` downloads again). The pipeline itself never downloads them: a missing table raises `ReferenceMissing` naming the script. With more than one release present, the newest is used, and its release tag (`fb_2026_03`) is the FlyBase data version recorded in the manifest.
+- The tables are read from a reference directory, which is a `run_pipeline` option (`data/` in a repository checkout). They are never committed and are not stored in the SQLite cache. `wingman.reference.ensure_reference()` downloads whatever is missing and makes no request for a file that is already present; `scripts/download_reference.py` is its command-line wrapper (`--update` fetches a newer release, `--release fb_YYYY_MM` fetches a specific one from `…/releases/FBYYYY_MM/` **[live]**, `--orthology` adds the Alliance file from stage 2, `--force` downloads again). The pipeline itself never downloads them: a missing table raises `ReferenceMissing` naming the script. With more than one release present, the newest is used unless a release is asked for (`flybase_tables(directory, release)`), and its release tag (`fb_2026_03`) is the FlyBase data version recorded in the manifest.
 
 Fallback source: Alliance search **[live]**.
 - `GET https://www.alliancegenome.org/api/search?category=gene_search_result&q={q}&limit=50`. The value `category=gene` returns zero results.
@@ -223,7 +223,7 @@ wingman --batch FILE [same options]
   - `--refresh` bypasses the cache; `--offline` raises on a miss. Offline mode with `WINGMAN_CACHE_DIR=tests/fixtures/http` is the test fixture mechanism.
 - **Failure policy:** a failed ortholog never aborts the run. It gets a manifest row with status and reason.
 - **Typed models** for each stage's output (dataclasses or pydantic), so stages are tested independently.
-- **Configuration:** `NCBI_API_KEY` and `NCBI_EMAIL` are optional environment variables. Neither is sent unless set.
+- **Configuration:** `NCBI_API_KEY` and `NCBI_EMAIL` are optional environment variables. Neither is sent unless set. Together with `WINGMAN_CACHE_DIR` they can be put in a git-ignored `.env` file; `.env.example` is the tracked template. The library reads `os.environ` only. Entry points (CLI, app, scripts that need settings) call `wingman.config.load_env()` at start-up, which loads `.env` from the current directory or a parent with `python-dotenv` and never overrides a variable that is already set.
 - **Size guard:** proteins longer than 10,000 aa are excluded from pairwise alignment with a warning (time and memory grow with the product of the lengths).
 
 ## 4. Part 2: Stage 6, codon-aware alignment
@@ -403,6 +403,7 @@ src/
   wingman/
     models.py                         # typed models for every stage
     http.py                           # client, per-host limiter, SQLite cache, offline mode
+    config.py                         # load_env(): optional .env defaults for environment variables
     species.py                        # the species table
     reference.py                      # reference files: locate in the reference directory, download if missing
     resolve.py  orthologs.py  idmap.py  transcripts.py  cds.py  qc.py
@@ -423,16 +424,17 @@ app/
   streamlit_app.py                  # thin front end
   static/msa/                       # vendored MSAViewer, only if the spike passes
 scripts/
-  generate_logo.py                  # writes the logo SVGs to assets/ (or a directory given as an argument); deterministic
+  generate_logo.py                  # writes the logo SVGs to assets/ (or a directory given as an argument); deterministic. --png adds social-preview.png
   download_reference.py             # downloads the FlyBase tables (and optionally the Alliance orthology file) into data/
   record_fixtures.py                # Phase 0: records tests/fixtures/http through wingman.http
 .streamlit/config.toml
-assets/                             # tracked logo SVGs: logo-icon, logo-icon-transparent, logo-lockup, social-preview
+assets/                             # tracked logos: logo-icon, logo-icon-transparent, logo-lockup, social-preview (.svg), and social-preview.png
 data/                               # generated inputs, outputs, and downloaded reference files; contents git-ignored
 tests/
   fixtures/alliance/  fixtures/ensembl/   # raw API responses saved during the spec review
   fixtures/http/                    # the offline cache, recorded from live calls
   fixtures/alignments/
+.env.example                        # template for the optional .env (NCBI credentials, cache directory)
 README.md                           # overview, setup, and status; completed in Phase 8
 pyproject.toml                      # dependencies, extras, pytest and ruff settings
 environment.yml                     # conda env; installs the package with `pip install -e .[dev]`
@@ -443,7 +445,7 @@ LICENSE                             # GPL-3.0-or-later
 ## 7. Testing
 
 - **Fixtures:** raw Alliance and Ensembl responses from the spec review are in `tests/fixtures/alliance/` and `tests/fixtures/ensembl/` (see `tests/fixtures/README.md`) for parser tests. For everything else, the on-disk cache is the fixture format. In Phase 0 it is recorded by `scripts/record_fixtures.py`, which makes the requests for every test query through `wingman.http`. From Phase 1 on, re-record with `WINGMAN_CACHE_DIR=tests/fixtures/http wingman Cdk1 --refresh` (and likewise for the other test queries); do this whenever the pipeline's requests differ from the ones the script made. Tests run with `--offline`. No test touches the network by default.
-- **FlyBase tables:** not committed, in full or trimmed. Resolver unit tests write small synthetic tables in the real format to a temporary directory (rows defined in the test code, including the `Dl`/`dl` and `h`/`H` collision sets). Tests that run the whole pipeline read the real tables from `data/` and fail with the `ReferenceMissing` message if `scripts/download_reference.py` has not been run; they never download. The download code is tested with a mock transport.
+- **FlyBase tables:** not committed, in full or trimmed. Resolver unit tests write small synthetic tables in the real format to a temporary directory (rows defined in the test code, including the `Dl`/`dl` and `h`/`H` collision sets). Tests that run the whole pipeline read the real tables from `data/`, pinned to one FlyBase release (`fb_2026_03`, the release the HTTP fixtures were recorded against; one constant in `tests/conftest.py`). They fail with the `ReferenceMissing` message, which names `scripts/download_reference.py --release fb_2026_03`, if that release is not there; they never download and never skip. Bump the pin only when re-recording the fixtures. The download code is tested with a mock transport.
 - **Live contract tests:** `pytest -m live`, run on demand and never blocking. Assert response shapes and invariants, not exact ortholog sets, which change between releases.
 - **Viewer:** structural assertions, plus a round-trip test that parses the rendered HTML back into per-row codon strings and compares them with the `CodonAlignment`, for all three layouts. Avoid whole-file snapshots.
 - **App:** Streamlit `AppTest` smoke tests against the offline cache. `AppTest` reads the `st.html` body but runs no browser, so sticky positioning, tooltips, and colours need a manual checklist.
@@ -461,13 +463,14 @@ LICENSE                             # GPL-3.0-or-later
 Phases 0–4 and 8 are the required path, in order; each ends with a passing acceptance check before the next starts. Phases 5–7 are optional branches after Phase 4.
 
 **Phase 0: verify and record.**
-1. Confirm the items marked **[unverified]**: Ensembl 15 req/s and `Retry-After`; NCBI limits with a key; the worm mitochondrial seq region name.
+1. Confirm the worm mitochondrial seq region name. The rate figures marked **[unverified]** (Ensembl 15 req/s, NCBI 10 req/s with a key) are taken from the providers' documentation and are not tested; revisit only if requests are rejected. The limiter uses 10 req/s for Ensembl.
 2. Build `http.py`: the client, per-host limiter, SQLite cache, and offline mode from section 3, with unit tests. The live checks and the fixture recording both go through it.
 3. Confirm the NCBI fallback end to end (elink, then efetch) for one gene, calling the route directly with the `NCBI_Gene` ID of a yeast gene. Yeast normally resolves through the Ensembl xref step, so the route has to be forced.
 4. Choose the no-ortholog test gene.
 5. Record fixtures for all test queries with `scripts/record_fixtures.py`. The FlyBase tables come from `scripts/download_reference.py` (done).
 6. Write `requirements.lock` (section 10).
 7. Settle any decisions in section 9 still marked as needing an answer.
+Progress (2026-12-03): the taxon IDs are confirmed; the reference-file downloader, the `.env` loader, and the raw `Cdk1` fixtures exist. Steps 1–6 are otherwise open.
 *Accept:* `PHASE0.md` findings table; `http.py` tests pass offline; fixtures committed; `requirements.lock` committed and a fresh environment built from it installs cleanly. The `wingman` console entry point is enabled in Phase 1 with `cli.py`.
 
 **Phase 1: fetch pipeline.**
@@ -514,7 +517,12 @@ README (a first version exists; bring it up to date with the working commands), 
 | Project, package, and CLI name | `wingman`. Logo SVGs are tracked in `assets/` and regenerated by `scripts/generate_logo.py` | Decided |
 | Primary test gene | `Cdk1` (one stringent ortholog in every v1 species). `tin` stays as the one-to-many and missing-species case | Decided |
 | Reference files | Never committed, whole or trimmed. `scripts/download_reference.py` fetches them into `data/`; the pipeline does not download them itself | Decided |
-| Tests that need FlyBase tables | Split: resolver unit tests use synthetic tables written by the test; whole-pipeline tests read the real tables from `data/` and fail if they are missing (section 7) | Decided |
+| Tests that need FlyBase tables | Split: resolver unit tests use synthetic tables written by the test; whole-pipeline tests read the real tables from `data/`, pinned to release `fb_2026_03`, and fail if they are missing (section 7) | Decided |
+| Missing reference files | Error only. Neither `run_pipeline` nor the CLI or app downloads them; the error names the script | Decided |
+| Settings file | Optional git-ignored `.env`, loaded with `python-dotenv` by entry points; shell variables win | Decided |
+| Rate-limit verification | Not tested; documented figures are used (section 8, Phase 0 step 1) | Decided |
+| Branching | One branch per phase (`phase-0-setup`, …), merged into `main` when the phase's acceptance check passes | Decided |
+| Logo wordmark and social preview | The wordmark stays as SVG text. `scripts/generate_logo.py --png` renders `assets/social-preview.png` with headless Firefox, because cairo-based converters drop the logo's SVG filters **[ran]** | Decided |
 | Symbol resolution | FlyBase bulk tables first, Alliance search as fallback; case-sensitive | Decided |
 | One-to-many orthologs | Keep all, ordered by best / best-reverse / method count | Decided |
 | Transcript per gene | Canonical protein-coding, with the stage 4 fallback | Decided |
@@ -527,7 +535,7 @@ README (a first version exists; bring it up to date with the working commands), 
 
 ## 10. Dependencies
 
-Required: `httpx`, `platformdirs`, `biopython>=1.88`, `pandas`, `pyfamsa>=0.7.0`, `streamlit>=1.68`. Development: `pytest`, `ruff`. Optional: `st-seqviz>=0.1.7` (Phase 6), `matplotlib` (Phase 7). The version floors are the versions the review ran against. `pyproject.toml` is the single list of dependencies and keeps the floors; `environment.yml` installs from it.
+Required: `httpx`, `platformdirs`, `python-dotenv`, `biopython>=1.88`, `pandas`, `pyfamsa>=0.7.0`, `streamlit>=1.68`. Development: `pytest`, `ruff`. Optional: `st-seqviz>=0.1.7` (Phase 6), `matplotlib` (Phase 7). The version floors are the versions the review ran against. `pyproject.toml` is the single list of dependencies and keeps the floors; `environment.yml` installs from it.
 
 Lock file: `requirements.lock` holds exact pins for every installed package (`pip freeze --exclude-editable` from the working environment), written in Phase 0 and regenerated whenever a dependency changes. A reproducible install is `pip install -r requirements.lock` followed by `pip install --no-deps -e .`. This is what "the lock file" means in Phases 0 and 8.
 

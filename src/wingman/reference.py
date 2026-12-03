@@ -17,7 +17,8 @@ import httpx
 
 from wingman import __version__
 
-FLYBASE_BASE = "https://s3ftp.flybase.org/releases/current/precomputed_files"
+FLYBASE_RELEASES = "https://s3ftp.flybase.org/releases"
+RELEASE_TAG = re.compile(r"fb_(\d{4})_(\d{2})")
 ALLIANCE_FMS_URL = "https://fms.alliancegenome.org/api/datafile/by/ORTHOLOGY-ALLIANCE?latest=true"
 
 # name -> (directory under FLYBASE_BASE, filename pattern with the release as group 1)
@@ -49,26 +50,51 @@ class ReferenceFile:
     downloaded: bool  # False when an existing local copy was kept
 
 
-def find_local(directory: Path, pattern: re.Pattern[str]) -> Path | None:
-    """The newest file in ``directory`` whose whole name matches ``pattern``."""
+def find_local(
+    directory: Path, pattern: re.Pattern[str], release: str | None = None
+) -> Path | None:
+    """The newest file in ``directory`` whose whole name matches ``pattern``.
+
+    With ``release`` (``fb_2026_03``), only a file of that release counts.
+    """
     if not directory.is_dir():
         return None
-    matches = sorted(p for p in directory.iterdir() if pattern.fullmatch(p.name))
+    matches = sorted(
+        p for p in directory.iterdir()
+        if (m := pattern.fullmatch(p.name)) and (release is None or m.group(1) == release)
+    )
     return matches[-1] if matches else None
 
 
-def flybase_tables(directory: Path) -> dict[str, Path]:
-    """Local paths of the FlyBase tables; raises ``ReferenceMissing`` if one is absent."""
+def flybase_tables(directory: Path, release: str | None = None) -> dict[str, Path]:
+    """Local paths of the FlyBase tables; raises ``ReferenceMissing`` if one is absent.
+
+    With ``release``, the tables of exactly that release are required.
+    """
     found: dict[str, Path] = {}
     for name, (_, pattern) in FLYBASE_TABLES.items():
-        path = find_local(directory, pattern)
+        path = find_local(directory, pattern, release)
         if path is None:
+            what = f"FlyBase table '{name}'" + (f" for release {release}" if release else "")
+            flag = f" --release {release}" if release else ""
             raise ReferenceMissing(
-                f"FlyBase table '{name}' not found in {directory}. "
-                "Run: python scripts/download_reference.py"
+                f"{what} not found in {directory}. "
+                f"Run: python scripts/download_reference.py{flag}"
             )
         found[name] = path
     return found
+
+
+def _flybase_dir(release: str | None, subdir: str) -> str:
+    """Listing URL for a table directory: ``current``, or a release such as ``fb_2026_03``."""
+    if release is None:
+        folder = "current"
+    else:
+        m = RELEASE_TAG.fullmatch(release)
+        if m is None:
+            raise ReferenceError(f"release must look like fb_2026_03, got {release!r}")
+        folder = f"FB{m.group(1)}_{m.group(2)}"
+    return f"{FLYBASE_RELEASES}/{folder}/precomputed_files/{subdir}/"
 
 
 def _release(pattern: re.Pattern[str], filename: str) -> str | None:
@@ -136,9 +162,11 @@ class _Fetcher:
             part.unlink(missing_ok=True)
 
 
-def _remote_flybase(fetcher: _Fetcher, subdir: str, pattern: re.Pattern[str]) -> tuple[str, str]:
-    """(filename, url) of the versioned table in the current release's directory listing."""
-    listing_url = f"{FLYBASE_BASE}/{subdir}/"
+def _remote_flybase(
+    fetcher: _Fetcher, subdir: str, pattern: re.Pattern[str], release: str | None
+) -> tuple[str, str]:
+    """(filename, url) of the versioned table in a release's directory listing."""
+    listing_url = _flybase_dir(release, subdir)
     names = sorted({m.group(0) for m in pattern.finditer(fetcher.get(listing_url).text)})
     if not names:
         raise ReferenceError(f"no file matching {pattern.pattern} in {listing_url}")
@@ -160,6 +188,7 @@ def ensure_reference(
     directory: Path,
     *,
     orthology: bool = False,
+    release: str | None = None,
     update: bool = False,
     force: bool = False,
     client: httpx.Client | None = None,
@@ -170,17 +199,23 @@ def ensure_reference(
 
     A file that is already present is kept and no request is made for it.
     ``update`` checks the remote for a newer release and downloads it if there
-    is one. ``force`` downloads again regardless. ``orthology`` also fetches
+    is one. ``force`` downloads again regardless. ``release`` (``fb_2026_03``)
+    asks for the FlyBase tables of that release instead of the current one; it
+    cannot be combined with ``update``. ``orthology`` also fetches
     the Alliance bulk orthology file, which is only needed for offline
     ortholog lookup.
     """
+    if release is not None and update:
+        raise ReferenceError("release and update cannot be combined")
     say = on_progress or (lambda _msg: None)
     directory.mkdir(parents=True, exist_ok=True)
     fetcher = _Fetcher(client, min_interval)
     results: list[ReferenceFile] = []
 
-    def ensure(name: str, pattern: re.Pattern[str], remote: Callable[[], tuple]) -> None:
-        local = find_local(directory, pattern)
+    def ensure(
+        name: str, pattern: re.Pattern[str], remote: Callable[[], tuple], rel: str | None = None
+    ) -> None:
+        local = find_local(directory, pattern, rel)
         if local is not None and not (update or force):
             say(f"{name}: present ({local.name})")
             results.append(ReferenceFile(name, local, _release(pattern, local.name), False))
@@ -199,7 +234,8 @@ def ensure_reference(
 
     try:
         for name, (subdir, pattern) in FLYBASE_TABLES.items():
-            ensure(name, pattern, lambda s=subdir, p=pattern: _remote_flybase(fetcher, s, p))
+            ensure(name, pattern,
+                   lambda s=subdir, p=pattern: _remote_flybase(fetcher, s, p, release), release)
         if orthology:
             ensure("orthology", ORTHOLOGY_PATTERN, lambda: _remote_orthology(fetcher))
     finally:

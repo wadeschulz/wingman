@@ -1,11 +1,14 @@
 """Generate the wingman logo SVGs into assets/. Output is deterministic.
 
     python scripts/generate_logo.py [OUT_DIR]
+    python scripts/generate_logo.py --png     # also social-preview.png (needs Firefox on PATH)
 """
 
 import argparse
 import math
 import random
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -132,7 +135,7 @@ def lockup(w=1000,h=300):
 
 def banner(w=1280,h=640):
     b=bg(w,h)
-    b+=f'<g transform="translate({w-250} {h/2+6:.0f}) rotate(-14) scale(1.08) translate(-256 -256)">{fly()}</g>\n'
+    b+=f'<g transform="translate({w-285} {h/2+6:.0f}) rotate(-14) scale(1.08) translate(-256 -256)">{fly()}</g>\n'
     b+=spark(w-70,86,26,SUN)+spark(w-520,110,16,CYAN,10)+spark(w-70,h-90,18,WHITE)+spark(70,h-80,14,PINK)+spark(w-520,h-110,12,SUN)
     b+=wordmark(90,h*0.56,120)
     return svg(w,h,b)
@@ -142,19 +145,48 @@ LOGOS = {
     "logo-icon.svg": (icon, "app page icon; square repo avatar"),
     "logo-icon-transparent.svg": (lambda: icon(True), "app sidebar logo when collapsed"),
     "logo-lockup.svg": (lockup, "app sidebar logo; README header"),
-    "social-preview.svg": (banner, "repo social preview (convert to PNG before uploading)"),
+    "social-preview.svg": (banner, "source for social-preview.png"),
 }
+PREVIEW_SIZE = (1280, 640)
+
+
+def render_png(svg, png, size):
+    """Screenshot an SVG with headless Firefox.
+
+    A browser is used because the logo relies on SVG filters (the white sticker
+    outline and shadow) that cairo-based converters such as cairosvg drop.
+    """
+    firefox = shutil.which("firefox")
+    if firefox is None:
+        raise RuntimeError("--png needs Firefox on PATH")
+    subprocess.run(
+        [firefox, "--headless", "--screenshot", str(png.resolve()),
+         f"--window-size={size[0]},{size[1]}", svg.resolve().as_uri()],
+        check=True, capture_output=True, timeout=120,
+    )
+    if not png.is_file():
+        raise RuntimeError(f"Firefox did not write {png}")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("out", nargs="?", type=Path, default=DEFAULT_DIR,
                         help="output directory (default: assets/ in the repository root)")
+    parser.add_argument("--png", action="store_true",
+                        help="also render social-preview.png (GitHub does not accept SVG)")
     args = parser.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     for name, (build, use) in LOGOS.items():
         (args.out / name).write_text(build(), encoding="utf-8")
         print(f"{args.out / name}  ({use})")
+    if args.png:
+        png = args.out / "social-preview.png"
+        try:
+            render_png(args.out / "social-preview.svg", png, PREVIEW_SIZE)
+        except (RuntimeError, subprocess.SubprocessError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        print(f"{png}  (repo social preview; upload in the GitHub repository settings)")
     return 0
 
 

@@ -15,6 +15,7 @@ license-files = ["LICENSE"]
 dependencies = [
     "httpx",
     "platformdirs",
+    "python-dotenv",
     "pandas",
     "biopython>=1.88",
     "pyfamsa>=0.7.0",

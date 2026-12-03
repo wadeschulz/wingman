@@ -12,6 +12,7 @@ from wingman.reference import ReferenceError, ReferenceMissing, ensure_reference
 ANNOT = gzip.compress(b"## annotation table\n")
 SYN = gzip.compress(b"## synonym table\n")
 ORTH = gzip.compress(b"# orthology\n")
+OLD = gzip.compress(b"## older release\n")
 
 
 def listing(*names):
@@ -23,6 +24,11 @@ def make_client(calls, *, annot=ANNOT, orth_md5=None):
         url = str(request.url)
         calls.append(url)
         assert request.headers["user-agent"].startswith("wingman/")
+        if "/FB2026_02/" in url and url.endswith("/"):
+            return httpx.Response(200, text=listing(
+                "fbgn_annotation_ID_fb_2026_02.tsv.gz", "fb_synonym_fb_2026_02.tsv.gz"))
+        if url.endswith("_fb_2026_02.tsv.gz"):
+            return httpx.Response(200, content=OLD)
         if url.endswith("/genes/"):
             return httpx.Response(200, text=listing(
                 "fbgn_annotation_ID.tsv.gz", "fbgn_annotation_ID_fb_2026_03.tsv.gz"))
@@ -90,3 +96,19 @@ def test_non_gzip_body_is_rejected(tmp_path):
 def test_missing_tables_message(tmp_path):
     with pytest.raises(ReferenceMissing, match="download_reference.py"):
         flybase_tables(tmp_path)
+
+
+def test_release_pin(tmp_path):
+    run(tmp_path, [])  # current release, fb_2026_03
+    calls = []
+    files = run(tmp_path, calls, release="fb_2026_02")
+    assert [(f.release, f.downloaded) for f in files] == [("fb_2026_02", True)] * 2
+    assert all("/releases/FB2026_02/" in u for u in calls)
+    assert files[0].path.read_bytes() == OLD
+
+    assert flybase_tables(tmp_path)["fb_synonym"].name == "fb_synonym_fb_2026_03.tsv.gz"
+    assert flybase_tables(tmp_path, "fb_2026_02")["fb_synonym"].name == "fb_synonym_fb_2026_02.tsv.gz"
+    with pytest.raises(ReferenceMissing, match="--release fb_2025_01"):
+        flybase_tables(tmp_path, "fb_2025_01")
+    with pytest.raises(ReferenceError, match="look like"):
+        run(tmp_path, [], release="FB2026_02")

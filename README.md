@@ -10,7 +10,7 @@ Species in v1: human, mouse, rat, zebrafish, *Xenopus tropicalis*, *C. elegans*,
 
 ## Status
 
-Early development. The design is complete and written down in [`SPEC.md`](SPEC.md), which is the source of truth. So far only the project scaffolding and the reference-file downloader exist; the fetch pipeline, the aligner, the viewer, and the `wingman` command are not implemented yet. The implementation plan is in `SPEC.md` section 8.
+Early development. The design is complete and written down in [`SPEC.md`](SPEC.md), which is the source of truth. So far only the project scaffolding, the reference-file downloader, and settings loading exist; the fetch pipeline, the aligner, the viewer, and the `wingman` command are not implemented yet. The implementation plan is in `SPEC.md` section 8.
 
 ## How it will work
 
@@ -43,9 +43,14 @@ The script skips files that are already there. Options:
 | Option | Effect |
 |---|---|
 | `--update` | Download a newer FlyBase release if there is one |
+| `--release fb_2026_03` | Download a specific FlyBase release instead of the current one |
 | `--orthology` | Also download the Alliance bulk orthology file, for offline ortholog lookup |
 | `--force` | Download again even if the file is present |
 | `--dir DIR` | Write somewhere other than `data/` |
+
+### Optional settings
+
+To use NCBI credentials or move the HTTP cache, copy `.env.example` to `.env` and uncomment the lines you need. `.env` is git-ignored, and variables set in your shell take precedence over it.
 
 ## Tests
 
@@ -73,6 +78,7 @@ streamlit run app/streamlit_app.py
 | `tests/` | Tests, and saved API responses under `tests/fixtures/` |
 | `assets/` | Logo files, regenerated with `python scripts/generate_logo.py` |
 | `data/` | Downloaded reference files and run outputs; contents are git-ignored |
+| `.env.example` | Template for optional local settings |
 | `SPEC.md` | The specification |
 | `TODO.md` | Open items outside the main plan |
 
