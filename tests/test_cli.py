@@ -96,6 +96,7 @@ def test_missing_reference_tables_exit_1(tmp_path, capsys):
     ["Cdk1", "--orthologs", "file", "--stringency", "all"], ["Cdk1", "--orthologs", "web"],
     ["Cdk1", "--align", "local"], ["Cdk1", "--pair", "a", "b"],
     ["Cdk1", "--align", "msa", "--pair", "a", "b"], ["Cdk1", "--align", "pairwise", "--pair", "a"],
+    ["Cdk1", "--html"], ["Cdk1", "--align", "none", "--html"],
 ])
 def test_usage_errors_exit_2(args, capsys):
     with pytest.raises(SystemExit) as error:

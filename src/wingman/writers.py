@@ -14,6 +14,7 @@ from pathlib import Path
 
 from wingman.align import CodonAlignment
 from wingman.models import MANIFEST_COLUMNS, CdsRecord, ManifestRow, PipelineResult
+from wingman.viewer import RenderOptions, render_document
 
 FASTA_WIDTH = 60
 NOT_APPLICABLE = "NA"  # header value for a field that has no value, e.g. best= on the query
@@ -238,3 +239,16 @@ def write_alignment(alignment: CodonAlignment, fbgn: str, out_dir: Path) -> dict
     paths["protein"].write_text(protein_aligned_text(alignment), encoding="utf-8", newline="\n")
     paths["codon"].write_text(codon_aligned_text(alignment), encoding="utf-8", newline="\n")
     return paths
+
+
+def write_alignment_html(alignment: CodonAlignment, fbgn: str, out_dir: Path,
+                         title: str | None = None,
+                         options: RenderOptions | None = None) -> Path:
+    """Write ``{stem}_alignment.html``: a standalone page with the whole alignment.
+
+    The layout is wrapped (blocks of 30 codons) unless ``options`` says otherwise.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = alignment_stem(alignment, fbgn)
+    text = render_document(alignment, options, title or f"{stem} alignment")
+    return _write(out_dir / f"{stem}_alignment.html", text)
