@@ -15,6 +15,7 @@ htmlcov/
 venv/
 .env
 .env.*
+!.env.example
 
 # Tool outputs and local caches (test fixtures under tests/fixtures/ are tracked)
 # data/ holds generated inputs, outputs, and reference files; only the folder is tracked

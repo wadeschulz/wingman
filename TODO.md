@@ -1,12 +1,20 @@
 # TODO
 
-## Logo script output location
+Open items outside the phase plan in `SPEC.md` section 8.
 
-`src/generate_logo.py` writes its four SVGs (`logo-icon.svg`, `logo-icon-transparent.svg`, `logo-lockup.svg`, `social-preview.svg`) into whatever directory it is run from, and it runs on import because the writes are at module level.
+## Logos
 
-Update it to fit the repository structure:
+- [ ] Upload `assets/social-preview.png` in the GitHub repository settings (manual step).
+- [ ] Phase 4: wire the logos into the app as described in `SPEC.md` section 5 (Branding).
 
-- [ ] Choose where the logo files live (for example `assets/`) and write there by default, resolved relative to the repository root and not the current directory.
-- [ ] Move the file writes into a `main()` under `if __name__ == "__main__":`, with an optional output-directory argument.
-- [ ] Decide whether the script stays at `src/generate_logo.py` or moves (for example to `scripts/`), since `src/` is the package root in `pyproject.toml`.
-- [ ] Record the chosen location in `SPEC.md` section 6 and `CLAUDE.md`, and reference the logo from the README and the Streamlit app if wanted.
+## Split testing for the FlyBase tables
+
+Decided in `SPEC.md` sections 7 and 9; to implement with `resolve.py` in Phase 1:
+
+- [ ] A `tests/conftest.py` fixture that writes synthetic annotation and synonym tables in the real format (`##` header lines, gzip, versioned filenames) to `tmp_path`, with rows for `Cdk1`, `tin`, `mt:CoI`, and the `Dl`/`dl` and `h`/`hry`/`H` collision sets.
+- [ ] `FLYBASE_RELEASE = "fb_2026_03"` is already in `tests/conftest.py`. Whole-pipeline tests call `flybase_tables(data_dir, FLYBASE_RELEASE)` and fail with the `ReferenceMissing` message when that release is absent. They must not download and must not skip.
+- [ ] When whole-pipeline tests exist, say in the README that the full `pytest` run needs `python scripts/download_reference.py --release fb_2026_03` once.
+
+## Deferred
+
+- [ ] Rate limits: the Ensembl 15 req/s ceiling and the NCBI 10 req/s limit with a key are from documentation and untested (`SPEC.md` section 2). Revisit only if requests are rejected.
