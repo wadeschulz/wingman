@@ -128,7 +128,7 @@ Why case-sensitive: `Dl` is a case-exact synonym of both *Delta* (FBgn0000463) a
 - Method count is `len(Matched)`; total methods is `len(Matched) + len(NotMatched)`. There are no numeric fields.
 - `--best-only` keeps records with `isBestScore = Yes`.
 - One-to-many: keep all, ordered by (best, best-reverse, method count) descending.
-- Offline and large batches: the bulk file via `https://fms.alliancegenome.org/api/datafile/by/ORTHOLOGY-ALLIANCE?latest=true` → `s3Path`. It is stringent-only and can lag the live release (9.0.0 file against a 9.2.0 site), so `--stringency all` is unavailable offline. The response is a one-element list; use its `s3Url` and check the download against `md5Sum` **[live]**. `scripts/download_reference.py --orthology` fetches it into the reference directory alongside the FlyBase tables.
+- Offline and large batches (not implemented; offline runs rely on the HTTP cache): the bulk file via `https://fms.alliancegenome.org/api/datafile/by/ORTHOLOGY-ALLIANCE?latest=true` → `s3Path`. It is stringent-only and can lag the live release (9.0.0 file against a 9.2.0 site), so `--stringency all` is unavailable offline. The response is a one-element list; use its `s3Url` and check the download against `md5Sum` **[live]**. `scripts/download_reference.py --orthology` fetches it into the reference directory alongside the FlyBase tables.
 - Provenance: `GET /api/releaseInfo` → `releaseVersion`, `releaseDate`.
 - OpenAPI document: `https://www.alliancegenome.org/openapi`. It lists parameters but not useful response schemas, so fixtures are still required.
 
@@ -194,7 +194,7 @@ Flagged sequences stay in the outputs and the viewer unless the severity is "exc
 
 ### Outputs
 
-A unique `seq_id` identifies every sequence everywhere (FASTA, manifest, alignment, filenames): `{species_code}_{transcript_id}`, sanitised to `[A-Za-z0-9_.-]`. Species codes: `Dmel`, `Hsap`, `Mmus`, `Rnor`, `Drer`, `Xtro`, `Cele`, `Scer`. Output filenames use the FBgn, not the symbol, because fly symbols contain characters such as `:` and `(` (`mt:CoI`, `l(1)10Cb`).
+A unique `seq_id` identifies every sequence everywhere (FASTA, manifest, alignment, filenames): `{species_code}_{transcript_id}`, sanitised to `[A-Za-z0-9_.-]`. If two Alliance genes map to the same transcript, the first keeps the sequence and the second gets a manifest row with status `skipped` and reason `same_transcript_as:{gene}`. Species codes: `Dmel`, `Hsap`, `Mmus`, `Rnor`, `Drer`, `Xtro`, `Cele`, `Scer`. Output filenames use the FBgn, not the symbol, because fly symbols contain characters such as `:` and `(` (`mt:CoI`, `l(1)10Cb`).
 
 1. `{FBgn}_ortholog_cds.fasta`. Header: `>{seq_id} species={token} gene={curie} symbol={symbol} transcript={id} best={Y|N} best_rev={Y|N} methods={matched}/{total}`. The first token is whitespace-free and unique.
 2. `{FBgn}_manifest.tsv`. One row per (gene, selected transcript), plus the `role=query` row. Columns:

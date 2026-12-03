@@ -5,6 +5,7 @@ data/ (run ``python scripts/download_reference.py --release fb_2026_03``).
 """
 
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,7 @@ import pytest
 from conftest import FIXTURES, FLYBASE_RELEASE
 from wingman.http import CacheMiss
 from wingman.models import MANIFEST_COLUMNS, AmbiguousSymbol, PipelineOptions
-from wingman.pipeline import run_pipeline
+from wingman.pipeline import run_pipeline, unique_seq_ids
 from wingman.reference import ReferenceMissing
 from wingman.species import BY_TOKEN, ORTHOLOG_SPECIES
 
@@ -148,3 +149,13 @@ def test_missing_tables_raise_reference_missing(tmp_path):
     with pytest.raises(ReferenceMissing, match="download_reference.py"):
         run_pipeline("Cdk1", PipelineOptions(reference_dir=tmp_path, offline=True,
                                              cache_dir=FIXTURES / "http"))
+
+
+def test_two_genes_on_one_transcript_keep_seq_id_unique():
+    result = run_pipeline("Cdk1", options(species=(BY_TOKEN["human"],), reference=False))
+    (record,) = result.records
+    alias = replace(record, mapping=replace(record.mapping, gene_curie="HGNC:0", symbol="ALIAS"))
+    kept, dropped = unique_seq_ids([record, alias])
+    assert kept is record
+    assert (dropped.reason, dropped.mapping.symbol) == ("same_transcript_as:HGNC:1722", "ALIAS")
+    assert unique_seq_ids([record, record]) == [record, record]  # same gene: left alone

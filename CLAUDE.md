@@ -10,7 +10,7 @@ wingman: a Python tool that takes a *D. melanogaster* gene symbol, fetches ortho
 
 Phases 0 and 1 are complete (Phase 0 findings in `PHASE0.md`). The fetch pipeline works end to end offline: `resolve`, `orthologs`, `idmap`, `transcripts`, `cds`, `qc`, `writers`, `pipeline.run_pipeline`, and the `wingman` CLI with batch mode; `models.py` is the contract between stages. Also in place: `wingman.http` (limiter, retries, SQLite cache, offline mode), `wingman.endpoints` (one function per remote endpoint; owns URLs and cache keys), `wingman.species`, `wingman.reference`, `wingman.config`, the recorded offline cache in `tests/fixtures/http/`, and `requirements.lock`. The next step is Phase 2 (alignment) in `SPEC.md` section 8, on a new `phase-2-…` branch once `phase-1-pipeline` is merged. `TODO.md` holds open items outside the phase plan. All decisions in section 9 are settled.
 
-The project is named **wingman**. The package will live at `src/wingman/`. The logo SVGs are tracked in `assets/`; `python scripts/generate_logo.py` regenerates them (deterministic output).
+The project is named **wingman**. The package lives at `src/wingman/`. The logo SVGs are tracked in `assets/`; `python scripts/generate_logo.py` regenerates them (deterministic output).
 
 ## Environment
 

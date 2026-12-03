@@ -20,7 +20,7 @@ PARAMETER_PREFIX = "param."
 BATCH_COLUMNS: tuple[str, ...] = ("query", "status", "fbgn", "symbol", "rows", "message")
 
 _WHITESPACE = re.compile(r"\s+")
-_LINE_BREAKING = re.compile(r"[\t\n\r\v\f\x1c-\x1e\x85  ]+")
+_LINE_BREAKING = re.compile("[\t\n\r\v\f\x1c-\x1e\x85\u2028\u2029]+")
 
 
 def _cell(value: object) -> str:

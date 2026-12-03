@@ -78,7 +78,7 @@ def _parse(record: dict[str, Any]) -> Ortholog | None:
     species = BY_TAXON.get(gene["taxon"]["curie"])
     if species is None:
         return None
-    matched = tuple(m["name"] for m in pair.get("predictionMethodsMatched", []))
+    matched = tuple(m["name"] for m in pair.get("predictionMethodsMatched") or [])
     return Ortholog(
         species=species,
         gene_curie=gene["primaryExternalId"],
@@ -89,7 +89,7 @@ def _parse(record: dict[str, Any]) -> Ortholog | None:
         strict_filter=bool(pair.get("strictFilter")),
         moderate_filter=bool(pair.get("moderateFilter")),
         methods_matched=matched,
-        methods_total=len(matched) + len(pair.get("predictionMethodsNotMatched", [])),
+        methods_total=len(matched) + len(pair.get("predictionMethodsNotMatched") or []),
     )
 
 

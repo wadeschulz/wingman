@@ -39,6 +39,7 @@ from wingman.transcripts import select_transcripts
 DEFAULT_REFERENCE_DIR = Path("data")
 # Reasons that mean there is nothing to fetch; any other reason is a failure.
 SKIP_REASONS = {"unmapped", "no_route", "non_coding", "no_translation", "no_refseq_rna"}
+SAME_TRANSCRIPT = "same_transcript_as"  # a second gene that maps to an already-used transcript
 
 
 @lru_cache(maxsize=4)
@@ -109,6 +110,7 @@ def run_pipeline(
         outcomes = fetch_cds(client, selections[:n_reference], role="query",
                              flybase_release=release)
         outcomes += fetch_cds(client, selections[n_reference:], flybase_release=release)
+        outcomes = unique_seq_ids(outcomes)
         progress("cds", n_choices, n_choices)
 
         ensembl, _, genomes = endpoints.ensembl_release(client).partition(".")
@@ -135,6 +137,25 @@ def run_pipeline(
     finally:
         if own_client:
             client.close()
+
+
+def unique_seq_ids(outcomes: list[CdsRecord | CdsFailure]) -> list[CdsRecord | CdsFailure]:
+    """Keep the first record of each ``seq_id``.
+
+    Two Alliance genes can map to the same Ensembl gene and so to the same
+    transcript. The later one becomes a row with no sequence and the reason
+    ``same_transcript_as:{gene}``, which keeps ``seq_id`` unique in every output.
+    """
+    first: dict[str, str] = {}  # seq_id -> gene CURIE of the record that has it
+    out: list[CdsRecord | CdsFailure] = []
+    for outcome in outcomes:
+        if isinstance(outcome, CdsRecord):
+            owner = first.setdefault(outcome.seq_id, outcome.mapping.gene_curie)
+            if owner != outcome.mapping.gene_curie:
+                outcome = CdsFailure(outcome.mapping, outcome.choice,
+                                     f"{SAME_TRANSCRIPT}:{owner}")
+        out.append(outcome)
+    return out
 
 
 def _parameters(query: str, options: PipelineOptions) -> dict[str, str]:
@@ -223,7 +244,9 @@ def _outcome_values(outcome: CdsRecord | CdsFailure) -> dict[str, str]:
         "source": choice.source,
     }
     if isinstance(outcome, CdsFailure):
-        return values | {"status": STATUS_FAILED, "reason": outcome.reason}
+        skipped = outcome.reason.startswith(SAME_TRANSCRIPT)
+        return values | {"status": STATUS_SKIPPED if skipped else STATUS_FAILED,
+                         "reason": outcome.reason}
     analysis = outcome.analysis
     return values | {
         "seq_id": outcome.seq_id,
