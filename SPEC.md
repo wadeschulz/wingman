@@ -1,6 +1,6 @@
 # wingman spec: Drosophila gene symbol → ortholog CDSs, codon alignment, and viewer
 
-Revision 3 (2026-12-03). Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
+Revision 4 (2026-12-03). Phase 0 is complete; its findings are in `PHASE0.md` and are folded in below. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
 
 ## 1. Overview
 
@@ -76,9 +76,10 @@ PipelineResult.records ─► [6 Align] ─► CodonAlignment ─► aligned FAS
 
 Wrong parameters, unknown IDs, and genuine "no results" all return HTTP 200 with an empty body on these APIs **[live]**. Every client call must distinguish them:
 
-- Alliance search and orthologs: `200 {"total":0}` for a wrong `category`, an unknown gene ID, or an unknown `filter.stringency` value.
+- Alliance search and orthologs: `200 {"total":0}` for a wrong `category`, an unknown gene ID, or an unknown `filter.stringency` value. A zero-result ortholog response has no `results` key at all, so read it with a default.
 - Ensembl `/xrefs/symbol`: `200 []` for a wrong prefix form.
 - Ensembl `POST /sequence/id`: unknown or non-coding IDs are silently omitted. `POST /lookup/id` returns `null` for an unknown ID.
+- NCBI: `efetch` answers a bad accession with HTTP 200 and a text body starting `Error:`; `elink` answers an unknown gene with a linkset that has no `linksetdbs` key **[live]**.
 - Alliance and FlyBase S3 404 pages are HTML. Treat HTTP 200 with a non-JSON or empty body as a failure.
 
 Rule: diff requested against returned IDs after every batch call, validate the gene ID with `GET /api/gene/{id}` before trusting an empty ortholog list, and record a reason for each miss.
@@ -136,7 +137,7 @@ The routes are tried in this order by default. The mapping function takes the or
 One-to-many handling:
 - Rat cross-references include strain assemblies (one reference gene plus three others for `RGD:620520`) **[live]**. Look each ID up and keep only those whose `species` equals the Ensembl name in the species table.
 - If more than one gene remains (for example human alternate haplotypes), keep the one on a primary chromosome; if still tied, record all in the manifest and take the lowest stable ID.
-- A cross-referenced ID that is retired in the current Ensembl release is a miss; fall through to the next route and record why.
+- A cross-referenced ID that is retired in the current Ensembl release is a miss; fall through to the next route and record why. This happens in practice: two rat IDs in the `tin` (`all`) set, such as `ENSRNOG00000060782`, come back `null` from Ensembl 116 **[live]**.
 
 ### Stage 4. Select transcript
 
@@ -145,7 +146,7 @@ One-to-many handling:
 - Policy: the canonical transcript if its biotype is `protein_coding` and it has a `Translation`. Otherwise the `protein_coding` transcript with the greatest `Translation.length`; ties broken by complete CDS (start to stop), then by lexicographically smallest stable ID. Record the reason.
 - A gene with no `protein_coding` transcript is skipped with reason `non_coding`.
 - `--all-transcripts` returns every `protein_coding` transcript. Transcripts with identical CDSs are kept in the FASTA but collapsed to one row for alignment, with the others listed in the manifest.
-- NCBI route: `elink.fcgi?dbfrom=gene&db=nuccore&linkname=gene_nuccore_refseqrna&id={gene_id}` returns several accessions. Prefer MANE Select (human), then `NM_` over `XM_`, then longest CDS, then lowest accession. Never use `NR_`/`XR_`.
+- NCBI route: `elink.fcgi?dbfrom=gene&db=nuccore&linkname=gene_nuccore_refseqrna&id={gene_id}` returns nuccore UIDs, not accessions; `esummary.fcgi?db=nuccore&id={uid}` gives `accessionversion` **[live]**. Prefer MANE Select (human), then `NM_` over `XM_`, then longest CDS, then lowest accession. Never use `NR_`/`XR_`.
 - The Drosophila reference uses the same policy through Ensembl (`drosophila_melanogaster`). FlyBase is its fallback: `GET https://api.flybase.org/api/v1.0/sequence/id/{FBgn}/CDS` returns one record per protein isoform (FBpp) with no canonical flag, so take the longest CDS, then the lowest FBpp, and de-duplicate identical sequences. Record FBtr and FBpp.
 - Independently chosen canonical isoforms can differ in exon content. Large indels between orthologs may be isoform artefacts; say so in the viewer's help text.
 
@@ -157,7 +158,7 @@ One-to-many handling:
 - The Drosophila reference is fetched by default (`--no-reference` skips it) and gets a manifest row with `role=query`.
 
 Genetic code, chosen per sequence and recorded:
-- Mitochondrial seq region (`MT` for vertebrates, `Mito` for yeast, `mitochondrion_genome` for fly; confirm the worm name in Phase 0): table 2 for vertebrates, 3 for yeast, 5 for fly and worm.
+- Mitochondrial seq region (`MT` for vertebrates, `Mito` for yeast, `mitochondrion_genome` for fly, `MtDNA` for worm; all **[live]**): table 2 for vertebrates, 3 for yeast, 5 for fly and worm.
 - Otherwise table 1.
 
 Per-sequence fields derived from the upper-cased `cds_raw`:
@@ -165,6 +166,8 @@ Per-sequence fields derived from the upper-cased `cds_raw`:
 - `terminal_stop`: the codon string, or none. Set only when the length is divisible by 3 and the last codon is a stop in the sequence's genetic code.
 - `leftover`: trailing 0–2 bases. Frame 0 is safe for Ensembl because incomplete 5′ ends are N-padded.
 - `protein_display`: translation of `codons` under the chosen table, first residue translated literally. May contain `*`, `X`, and `U`.
+- Ensembl's source protein writes `M` for an alternative start codon (zebrafish *mt-co1* starts `GTG`, worm *ctc-1* starts `ATT`), where the literal translation is `V` or `I` **[live]**. Fly *mt:CoI* starts `TCG` and Ensembl gives `S`. The translation check therefore compares from the second residue on, and accepts a first-residue difference only when the source has `M`.
+- A CDS can legitimately lack a stop codon: worm *ctc-1* ends `AAT`. Human *MT-CO1* ends `AGA`, a stop only in table 2 **[live]**.
 - Selenocysteine: where the source protein has `U` at an in-frame `TGA`, display `U`.
 
 QC flags, each with a severity:
@@ -177,7 +180,7 @@ QC flags, each with a severity:
 | `internal_stop` | Stop codon inside `codons` under the chosen table | warn |
 | `ambiguous_bases` | Characters other than A, C, G, T | warn |
 | `cds_5prime_incomplete`, `cds_3prime_incomplete` | N-padded or flagged partial CDS | warn |
-| `translation_mismatch` | `protein_display` differs from the source protein apart from recorded `U` overrides | warn |
+| `translation_mismatch` | `protein_display` differs from the source protein apart from recorded `U` overrides and an `M` at an alternative start | warn |
 | `empty_cds` | No complete codon | exclude from alignment |
 
 Flagged sequences stay in the outputs and the viewer unless the severity is "exclude".
@@ -219,7 +222,9 @@ wingman --batch FILE [same options]
 - **Cache:** on-disk SQLite, safe for concurrent processes. Location from `--cache-dir`, then `WINGMAN_CACHE_DIR`, then the `platformdirs` user cache directory.
   - Key per item, not per request: (endpoint, ID, options, release namespace). Batch POSTs are split into per-ID entries.
   - Release namespace: Alliance `releaseVersion`, Ensembl release, Ensembl Genomes version, FlyBase data version. Version endpoints are fetched with a 24-hour TTL.
-  - Negative results are cached with their reason. 429 and 5xx responses are never cached.
+  - Negative results are cached with their reason: a 4xx answer (`http_404`), an ID missing from a batch response (`not_returned`), or a 200 that an endpoint's validator rejects (`ncbi_error`). 429, 408, and 5xx responses, and an empty or non-JSON 200, are raised and never cached.
+  - Implementation: one file, `http_cache.sqlite`, with zlib-compressed bodies and the default rollback journal (no WAL side files). Offline mode opens it read-only and never creates it. The Ensembl namespace is `{ensembl}.{ensembl genomes}` (`116.63`). NCBI has no release identifier, so its entries have no namespace and change only with `--refresh`. Offline mode ignores the 24-hour TTL on version entries. `api_key` and `email` are stripped from every URL before it is cached or logged.
+  - `wingman.endpoints` has one function per remote endpoint and owns the cache keys; stages call those functions and never build URLs or keys themselves.
   - `--refresh` bypasses the cache; `--offline` raises on a miss. Offline mode with `WINGMAN_CACHE_DIR=tests/fixtures/http` is the test fixture mechanism.
 - **Failure policy:** a failed ortholog never aborts the run. It gets a manifest row with status and reason.
 - **Typed models** for each stage's output (dataclasses or pydantic), so stages are tested independently.
@@ -403,6 +408,7 @@ src/
   wingman/
     models.py                         # typed models for every stage
     http.py                           # client, per-host limiter, SQLite cache, offline mode
+    endpoints.py                      # one function per remote endpoint: URL, parameters, cache key
     config.py                         # load_env(): optional .env defaults for environment variables
     species.py                        # the species table
     reference.py                      # reference files: locate in the reference directory, download if missing
@@ -432,7 +438,7 @@ assets/                             # tracked logos: logo-icon, logo-icon-transp
 data/                               # generated inputs, outputs, and downloaded reference files; contents git-ignored
 tests/
   fixtures/alliance/  fixtures/ensembl/   # raw API responses saved during the spec review
-  fixtures/http/                    # the offline cache, recorded from live calls
+  fixtures/http/                    # the offline cache (http_cache.sqlite), recorded by scripts/record_fixtures.py
   fixtures/alignments/
 .env.example                        # template for the optional .env (NCBI credentials, cache directory)
 README.md                           # overview, setup, and status; completed in Phase 8
@@ -455,8 +461,8 @@ LICENSE                             # GPL-3.0-or-later
   - `tin` → `FB:FBgn0004110` (secondary: one-to-many orthologs, species with no ortholog, the stringent/all difference, and the NKX2-5 pairs for the agreement and EMBOSS checks). Stringent orthologs on 2026-12-03: human NKX2-2; mouse Nkx2-3, Nkx2-5, Nkx2-6; rat Nkx2-3, Nkx2-5, Nkx2-6, Nkx2-8; zebrafish nkx2-5; *X. tropicalis* nkx2-2; worm ceh-27, ceh-28; none in yeast or *X. laevis*. Human NKX2-5 appears only with `--stringency all`.
   - `mt:CoI` (FBgn0013674): exercises mitochondrial genetic codes and filename sanitising.
   - `Dl` and `h`: must raise `AmbiguousSymbol`.
-  - A selenoprotein ortholog (for example human GPX1) as a unit fixture for `U` handling.
-  - A gene with no orthologs in the species set: choose and record in Phase 0.
+  - `rpr` (*reaper*, FBgn0011706): no orthologs at either stringency **[live]**; the zero-ortholog case. It is protein-coding, so the query row still has a CDS.
+  - Recorded without a fly query: human GPX1 (`ENSG00000233276`, `U` at residue 49), worm *ctc-1* (`WBGene00010964`, on `MtDNA`), and the NCBI route for yeast CDC28 (gene 852457, `NM_001178508.3`), whose CDS is identical to the Ensembl one.
 
 ## 8. Implementation plan
 
@@ -470,7 +476,7 @@ Phases 0–4 and 8 are the required path, in order; each ends with a passing acc
 5. Record fixtures for all test queries with `scripts/record_fixtures.py`. The FlyBase tables come from `scripts/download_reference.py` (done).
 6. Write `requirements.lock` (section 10).
 7. Settle any decisions in section 9 still marked as needing an answer.
-Progress (2026-12-03): the taxon IDs are confirmed; the reference-file downloader, the `.env` loader, and the raw `Cdk1` fixtures exist. Steps 1–6 are otherwise open.
+Status: complete on 2026-12-03. See `PHASE0.md`.
 *Accept:* `PHASE0.md` findings table; `http.py` tests pass offline; fixtures committed; `requirements.lock` committed and a fresh environment built from it installs cleanly. The `wingman` console entry point is enabled in Phase 1 with `cli.py`.
 
 **Phase 1: fetch pipeline.**

@@ -12,7 +12,7 @@ Open items outside the phase plan in `SPEC.md` section 8.
 Decided in `SPEC.md` sections 7 and 9; to implement with `resolve.py` in Phase 1:
 
 - [ ] A `tests/conftest.py` fixture that writes synthetic annotation and synonym tables in the real format (`##` header lines, gzip, versioned filenames) to `tmp_path`, with rows for `Cdk1`, `tin`, `mt:CoI`, and the `Dl`/`dl` and `h`/`hry`/`H` collision sets.
-- [ ] A `FLYBASE_RELEASE = "fb_2026_03"` constant in `tests/conftest.py`. Whole-pipeline tests call `flybase_tables(data_dir, FLYBASE_RELEASE)` and fail with the `ReferenceMissing` message when that release is absent. They must not download and must not skip.
+- [ ] `FLYBASE_RELEASE = "fb_2026_03"` is already in `tests/conftest.py`. Whole-pipeline tests call `flybase_tables(data_dir, FLYBASE_RELEASE)` and fail with the `ReferenceMissing` message when that release is absent. They must not download and must not skip.
 - [ ] When whole-pipeline tests exist, say in the README that the full `pytest` run needs `python scripts/download_reference.py --release fb_2026_03` once.
 
 ## Deferred

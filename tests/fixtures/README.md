@@ -2,7 +2,7 @@
 
 Raw API responses saved during the spec review on 2026-12-03 (Alliance 9.2.0, Ensembl 116). They are unmodified response bodies, useful for building and testing the parsers in Phase 1.
 
-These are not the offline HTTP cache described in `SPEC.md` section 7. That cache (`tests/fixtures/http/`) is recorded in Phase 0 once the HTTP layer exists.
+These are not the offline HTTP cache described in `SPEC.md` section 7. That cache is `http/http_cache.sqlite`, recorded by `scripts/record_fixtures.py`; its contents are listed in `PHASE0.md`. Tests read it through the `offline_client` fixture and never write to it.
 
 | File | Request |
 |---|---|

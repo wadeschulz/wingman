@@ -8,7 +8,7 @@ wingman: a Python tool that takes a *D. melanogaster* gene symbol, fetches ortho
 
 ## Status
 
-Phase 0 in `SPEC.md` section 8 is in progress. Done so far: `wingman.reference` with `scripts/download_reference.py` (reference-file download), `wingman.config` (`.env` loading), raw Alliance fixtures for `Cdk1`, the logos, and a first `README.md`. No pipeline code exists yet. The next Phase 0 step is `http.py`; the remaining steps are listed in `SPEC.md` section 8. `TODO.md` holds open items outside the phase plan. All decisions in section 9 are settled.
+Phase 0 is complete (findings in `PHASE0.md`). In place: `wingman.http` (limiter, retries, SQLite cache, offline mode), `wingman.endpoints` (one function per remote endpoint; owns URLs and cache keys), `wingman.species`, `wingman.reference`, `wingman.config`, the recorded offline cache in `tests/fixtures/http/`, and `requirements.lock`. No pipeline stage exists yet. The next step is Phase 1 in `SPEC.md` section 8, on a new `phase-1-…` branch. `TODO.md` holds open items outside the phase plan. All decisions in section 9 are settled.
 
 The project is named **wingman**. The package will live at `src/wingman/`. The logo SVGs are tracked in `assets/`; `python scripts/generate_logo.py` regenerates them (deterministic output).
 
@@ -42,11 +42,11 @@ streamlit run app/streamlit_app.py
 - `.env`: optional local settings (`NCBI_API_KEY`, `NCBI_EMAIL`, `WINGMAN_CACHE_DIR`), git-ignored; `.env.example` is the tracked template. Never read, print, or commit `.env` values. Entry points call `wingman.config.load_env()`; library code reads `os.environ`.
 - `scripts/`: thin command-line wrappers around the package (`download_reference.py`) and the standalone `generate_logo.py`.
 - `assets/`: tracked logos for the app and the README. `generate_logo.py --png` renders `social-preview.png` with headless Firefox; do not use cairosvg, which drops the logo's SVG filters.
-- `tests/fixtures/`: tracked. `alliance/` and `ensembl/` hold raw API responses from the spec review (see its `README.md`).
+- `tests/fixtures/`: tracked. `http/http_cache.sqlite` is the offline cache the tests read (use the `offline_client` fixture in `tests/conftest.py`). `alliance/` and `ensembl/` hold raw API responses from the spec review (see its `README.md`).
 
 ## Rules
 
-- **Branching.** One branch per phase (`phase-0-setup` now). Commit there; merge into `main` only when the phase's acceptance check passes. Do not commit directly to `main`.
+- **Branching.** One branch per phase. Commit there; merge into `main` only when the phase's acceptance check passes. Do not commit directly to `main`.
 - **Phase order.** Phases 0–4 and 8 are sequential; do not start one until the previous acceptance check passes. Phases 5–7 are optional.
 - **Library first.** All logic lives in the `wingman` package. `cli.py` and `app/streamlit_app.py` stay thin.
 - **Two entry points.** `run_pipeline()` covers fetching (stages 1–5). `align()` is separate and re-runs on selection, mode, or pair changes. Never make alignment a pipeline step.
@@ -59,6 +59,10 @@ streamlit run app/streamlit_app.py
 
 - Alliance search needs `category=gene_search_result`; orthologs are at `/api/gene/{curie}/orthologs` with `filter.stringency` and `limit=1000`. IDs must be CURIEs (`FB:FBgn0004110`).
 - Test genes: `Cdk1` (FBgn0004106) is the primary one, with exactly one stringent ortholog in each of the seven species. `tin` is the one-to-many case with no yeast ortholog.
+- `rpr` (FBgn0011706) is the zero-ortholog gene. A zero-result Alliance ortholog response has no `results` key.
+- Remote calls go through `wingman.endpoints`; do not build URLs or cache keys in stage code. After adding or changing a request, re-record with `python scripts/record_fixtures.py` (live, about 4 minutes from empty).
+- Ensembl proteins show `M` for an alternative start codon (`GTG`, `ATT`); compare translations from residue 2. Worm mitochondrial seq region is `MtDNA`.
+- NCBI `elink` returns UIDs (use `esummary` for the accession); `efetch` reports a bad ID as `Error:` text in a 200.
 - Symbol matching is case-sensitive: `Dl` ≠ `dl`, `h` ≠ `H`.
 - Ensembl `/xrefs/symbol`: keep the prefix for HGNC and MGI, strip it for RGD, ZFIN, WB, SGD, Xenbase. `POST /sequence/id` takes at most 50 IDs.
 - Genetic code is per sequence (mitochondrial tables 2, 3, 5). Never hard-code table 1.

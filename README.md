@@ -10,7 +10,7 @@ Species in v1: human, mouse, rat, zebrafish, *Xenopus tropicalis*, *C. elegans*,
 
 ## Status
 
-Early development. The design is complete and written down in [`SPEC.md`](SPEC.md), which is the source of truth. So far only the project scaffolding, the reference-file downloader, and settings loading exist; the fetch pipeline, the aligner, the viewer, and the `wingman` command are not implemented yet. The implementation plan is in `SPEC.md` section 8.
+Early development. The design is complete and written down in [`SPEC.md`](SPEC.md), which is the source of truth. Phase 0 (verification and groundwork) is done: the HTTP layer with its cache and offline mode, the reference-file downloader, settings loading, and recorded test fixtures. The fetch pipeline, the aligner, the viewer, and the `wingman` command are not implemented yet. The plan is in `SPEC.md` section 8 and the Phase 0 findings are in [`PHASE0.md`](PHASE0.md).
 
 ## How it will work
 
@@ -28,7 +28,7 @@ conda env create -f environment.yml
 conda activate wingman
 ```
 
-This installs the package in editable mode with its dependencies from `pyproject.toml`. Python 3.11 or later is required; development uses 3.13.
+This installs the package in editable mode with its dependencies from `pyproject.toml`. For the exact versions the project was tested with, use `pip install -r requirements.lock` followed by `pip install --no-deps -e .` (pins are for Linux x86-64, Python 3.13). Python 3.11 or later is required; development uses 3.13.
 
 ### Reference files
 
@@ -58,7 +58,7 @@ To use NCBI credentials or move the HTTP cache, copy `.env.example` to `.env` an
 pytest
 ```
 
-Tests never touch the network. Live API checks will be marked `live` and run only on request with `pytest -m live`.
+Tests never touch the network: they read a recorded cache in `tests/fixtures/http/`. Live API checks will be marked `live` and run only on request with `pytest -m live`.
 
 ## Planned usage
 
@@ -80,6 +80,7 @@ streamlit run app/streamlit_app.py
 | `data/` | Downloaded reference files and run outputs; contents are git-ignored |
 | `.env.example` | Template for optional local settings |
 | `SPEC.md` | The specification |
+| `PHASE0.md` | What was verified before implementation started |
 | `TODO.md` | Open items outside the main plan |
 
 ## Data sources
