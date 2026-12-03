@@ -1,3 +1,7 @@
 [browser]
 # Do not send usage statistics to Streamlit.
 gatherUsageStats = false
+
+[server]
+# Serve app/static/ (the vendored MSAViewer script for the alignment overview).
+enableStaticServing = true

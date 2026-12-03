@@ -42,6 +42,7 @@ rpds-py==2026.9.1
 ruff==0.17.6
 scipy==1.18.1
 scoring-matrices==0.3.5
+st-seqviz==0.1.7
 starlette==1.10.0
 streamlit==1.68.0
 typing_extensions==4.16.0

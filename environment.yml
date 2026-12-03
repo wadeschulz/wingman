@@ -6,5 +6,5 @@ dependencies:
   - pip
   - pip:
       # Installs wingman in editable mode with its dependencies from pyproject.toml.
-      # Optional phases: add the extras, e.g. -e .[dev,seqviz,tree]
-      - -e .[dev]
+      # seqviz is the app's optional single-sequence viewer (st-seqviz).
+      - -e .[dev,seqviz]

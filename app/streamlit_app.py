@@ -10,7 +10,8 @@ from pathlib import Path
 import streamlit as st
 
 from wingman import summary
-from wingman.align import CodonAlignment, align, alignment_key
+from wingman.align import CodonAlignment, align, alignment_key, reorder
+from wingman.align.tree import Tree, build_tree, tree_available, tree_order
 from wingman.config import app_settings, load_env, pipeline_options
 from wingman.http import HttpError
 from wingman.models import (
@@ -23,7 +24,9 @@ from wingman.pipeline import run_pipeline
 from wingman.reference import ReferenceMissing
 from wingman.species import BY_TOKEN, ORTHOLOG_SPECIES
 from wingman.viewer import RenderOptions, colors, render, render_document
+from wingman.viewer.msa_overview import overview_document
 from wingman.viewer.render import WINDOW_WIDTH, choose_layout
+from wingman.viewer.tree import TREE_CAPTION, tree_document
 from wingman.writers import (
     alignment_stem,
     codon_aligned_text,
@@ -36,6 +39,9 @@ from wingman.writers import (
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 TOKENS = [species.token for species in ORTHOLOG_SPECIES]
 TABS = ("Orthologs", "Alignment", "Downloads", "Run info")
+VIEWS = {"codon": "Codons", "overview": "Overview", "sequence": "Single sequence",
+         "tree": "Tree"}
+MSA_SCRIPT_URL = "/app/static/msa/msa.js"  # served from app/static (enableStaticServing)
 STAGES = {
     "resolve": "Resolving the query",
     "orthologs": "Finding orthologs",
@@ -60,7 +66,14 @@ DEFAULTS = {
     "mode": "msa", "layout": "auto", "rows_shown": "both", "compare": "all", "level": "aa",
     "scheme": "clustal", "nucleotide_colours": False, "highlight": False, "threshold": 80,
     "window_start": 1, "window_width": WINDOW_WIDTH,
+    "view": "codon", "overview_logo": True, "tree_order": False,
 }
+# Widget keys of the Alignment tab (see keep_alignment_state).
+ALIGNMENT_KEYS = (
+    "mode", "pair_a", "pair_b", "view", "layout", "rows_shown", "compare", "level", "scheme",
+    "nucleotide_colours", "highlight", "threshold", "window_start", "window_width",
+    "overview_logo", "sequence_id", "tree_order",
+)
 
 
 # ------------------------------------------------------------------------------- run
@@ -243,6 +256,14 @@ def cached_align(key: str, _records: list[CdsRecord], mode: str,
     return align(_records, mode, pair=pair)
 
 
+@st.cache_data(show_spinner=False, max_entries=64,
+               hash_funcs={CodonAlignment: lambda a: tuple(r.protein_aligned for r in a.rows)
+                           + tuple(r.seq_id for r in a.rows)})
+def cached_tree(alignment: CodonAlignment) -> Tree:
+    """``build_tree()`` cached on the aligned proteins and their IDs."""
+    return build_tree(alignment)
+
+
 def selection() -> list[CdsRecord]:
     result: PipelineResult = st.session_state.result
     by_id = {record.seq_id: record for record in result.records}
@@ -271,7 +292,10 @@ def current_alignment(records: list[CdsRecord]) -> CodonAlignment | None:
         return None
     mode = st.session_state.mode
     pair = current_pair(records) if mode == "pairwise" else None
-    return cached_align(alignment_key(records, mode, pair=pair), records, mode, pair)
+    alignment = cached_align(alignment_key(records, mode, pair=pair), records, mode, pair)
+    if st.session_state.tree_order and tree_available(alignment):
+        alignment = reorder(alignment, tree_order(alignment, cached_tree(alignment)))
+    return alignment
 
 
 def render_options(*, export: bool = False) -> RenderOptions:
@@ -286,9 +310,23 @@ def render_options(*, export: bool = False) -> RenderOptions:
     )
 
 
+def keep_alignment_state() -> None:
+    """Re-assign the Alignment tab's widget values so Streamlit does not drop them.
+
+    A value is dropped when its widget is not drawn in a run. Inside the tab that
+    happens on every switch between views, and a fragment rerun does not pass
+    through ``main``, so the tab does this itself as well.
+    """
+    state = st.session_state
+    for key in ALIGNMENT_KEYS:
+        if key in state:
+            state[key] = state[key]
+
+
 @st.fragment
 def alignment_tab() -> None:
     state = st.session_state
+    keep_alignment_state()
     records = selection()
     if len(records) < 2:
         st.info("Select at least two sequences on the Orthologs tab to align them.")
@@ -327,6 +365,20 @@ def alignment_tab() -> None:
     for seq_id, reason in alignment.excluded:
         st.caption(f"Not aligned: {seq_id} ({reason.replace('_', ' ')})")
 
+    st.segmented_control("View", list(VIEWS), key="view", required=True,
+                         format_func=VIEWS.get)
+    if state.view == "overview":
+        overview_view(alignment)
+    elif state.view == "sequence":
+        sequence_view(alignment)
+    elif state.view == "tree":
+        tree_view(alignment)
+    else:
+        codon_view(alignment)
+
+
+def codon_view(alignment: CodonAlignment) -> None:
+    state = st.session_state
     with st.expander("Display", expanded=True):
         top = st.columns(4)
         top[0].selectbox("Layout", list(LAYOUTS), key="layout", format_func=LAYOUTS.get)
@@ -352,6 +404,62 @@ def alignment_tab() -> None:
     st.html(render(alignment, options))
     st.caption("Greyed columns are unreliable. Hover over a codon for its details. Large "
                "insertions or deletions between species can be isoform differences.")
+
+
+def overview_view(alignment: CodonAlignment) -> None:
+    """The protein alignment in the BioJS MSAViewer: logo, conservation, one letter a column."""
+    left, right = st.columns(2)
+    left.selectbox("Amino-acid colours", list(colors.SCHEMES), key="scheme",
+                   format_func=SCHEMES.get)
+    right.toggle("Sequence logo", key="overview_logo")
+    page = overview_document(alignment, script_src=MSA_SCRIPT_URL,
+                             scheme=st.session_state.scheme,
+                             logo=st.session_state.overview_logo)
+    st.iframe(page, height=15 * len(alignment.rows) + (250 if st.session_state.overview_logo
+                                                       else 130))
+    st.caption("The same rows, order, and names as the codon view, one amino acid per "
+               "column. Drag the alignment or use the slider to scroll.")
+
+
+def sequence_view(alignment: CodonAlignment) -> None:
+    """One sequence on its own: the CDS with its translation (st-seqviz, optional)."""
+    by_id = {row.seq_id: row.record for row in alignment.rows}
+    ids = list(by_id)
+    if st.session_state.get("sequence_id") not in ids:
+        st.session_state.sequence_id = ids[0]
+    seq_id = st.selectbox("Sequence", ids, key="sequence_id",
+                          format_func=lambda seq_id: label(by_id[seq_id]))
+    view = summary.sequence_view(by_id[seq_id])
+    try:
+        from st_seqviz import SeqViz
+    except ImportError:
+        SeqViz = None
+        st.info("The sequence viewer needs the optional package st-seqviz "
+                "(pip install 'wingman[seqviz]'). The sequences are shown as text.")
+    if view["note"]:
+        st.caption(view["note"])
+    if SeqViz is not None:
+        SeqViz(seq=view["seq"], name=view["name"], viewer="linear",
+               translations=view["translations"], show_complement=False,
+               disable_external_fonts=True, style={"height": "420px", "width": "100%"},
+               key=f"seqviz_{seq_id}")
+    else:
+        st.code(view["seq"], language=None, wrap_lines=True)
+    st.markdown(f"**Translation** ({len(view['protein'])} residues)")
+    st.code(view["protein"], language=None, wrap_lines=True)
+
+
+def tree_view(alignment: CodonAlignment) -> None:
+    """A quick distance tree of the aligned proteins; it can also order the rows."""
+    if not tree_available(alignment):
+        st.info("The tree needs a multiple alignment of at least three sequences.")
+        return
+    # An iframe, not st.html: st.html's sanitiser removes <svg>.
+    st.iframe(tree_document(cached_tree(alignment)))
+    st.caption(TREE_CAPTION)
+    st.toggle("Order rows by tree", key="tree_order",
+              help="Applies to the codon view, the overview, and the downloads. The "
+                   "reference stays first.")
 
 
 # ------------------------------------------------------------------------------ tabs
@@ -464,9 +572,7 @@ def main() -> None:
     # was assigned through session state survives both.
     for key, value in DEFAULTS.items():
         st.session_state[key] = st.session_state.get(key, value)
-    for key in ("pair_a", "pair_b"):
-        if key in st.session_state:
-            st.session_state[key] = st.session_state[key]
+    keep_alignment_state()
     sidebar()
     state = st.session_state
     if state.running:

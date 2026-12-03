@@ -7,6 +7,7 @@ re-run whenever the row selection, the mode, the pair, or the parameters change.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 from collections.abc import Sequence
 
@@ -28,7 +29,7 @@ from wingman.models import CdsRecord
 
 __all__ = [
     "GUIDE_TREES", "MODES", "AlignParams", "AlignedRow", "Cell", "CodonAlignment", "ColumnStats",
-    "PairwiseStats", "align", "alignment_key", "usable_records",
+    "PairwiseStats", "align", "alignment_key", "reorder", "usable_records",
 ]
 
 MODES = ("msa", "pairwise")
@@ -159,3 +160,24 @@ def _pair(usable: list[CdsRecord], pair: tuple[str, str] | None,
         else:
             kept.append(record)
     return kept, kept[0].seq_id if kept else None
+
+
+def reorder(alignment: CodonAlignment, seq_ids: Sequence[str]) -> CodonAlignment:
+    """The same alignment with its rows in the order of ``seq_ids``.
+
+    Only the display order changes: the columns, the reference and the statistics
+    are those of ``alignment``. ``seq_ids`` must name every row exactly once.
+    """
+    position = {row.seq_id: index for index, row in enumerate(alignment.rows)}
+    if sorted(seq_ids) != sorted(position):
+        raise ValueError("seq_ids must name every row of the alignment exactly once")
+    order = [position[seq_id] for seq_id in seq_ids]
+    stats = alignment.columns
+    columns = dataclasses.replace(
+        stats,
+        codon_class=tuple(stats.codon_class[i] for i in order) if stats.codon_class else (),
+        base_identity=(tuple(stats.base_identity[i] for i in order)
+                       if stats.base_identity else ()),
+    )
+    return dataclasses.replace(alignment, rows=tuple(alignment.rows[i] for i in order),
+                               columns=columns)

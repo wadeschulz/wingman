@@ -24,8 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
-seqviz = ["st-seqviz>=0.1.7"]   # Phase 6
-tree = ["matplotlib"]           # Phase 7
+seqviz = ["st-seqviz>=0.1.7"]   # the app's single-sequence view; optional
 
 [project.scripts]
 wingman = "wingman.cli:main"

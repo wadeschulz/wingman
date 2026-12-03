@@ -10,7 +10,7 @@ Species in v1: human, mouse, rat, zebrafish, *Xenopus tropicalis*, *C. elegans*,
 
 ## Status
 
-Early development. The design is complete and written down in [`SPEC.md`](SPEC.md), which is the source of truth. The fetch pipeline, the aligner, and the codon view work: `wingman` resolves a query, finds its orthologs, writes their CDSs with a manifest and a run log, and can write a codon-aware alignment (multiple or pairwise) as FASTA and as a standalone HTML page. The Streamlit app runs the same steps from a browser. The plan is in `SPEC.md` section 8 and the Phase 0 findings are in [`PHASE0.md`](PHASE0.md).
+Early development. The design is complete and written down in [`SPEC.md`](SPEC.md), which is the source of truth. The fetch pipeline, the aligner, and the codon view work: `wingman` resolves a query, finds its orthologs, writes their CDSs with a manifest and a run log, and can write a codon-aware alignment (multiple or pairwise) as FASTA and as a standalone HTML page. The Streamlit app runs the same steps from a browser and adds an overview, a single-sequence view, and a distance tree. The plan is in `SPEC.md` section 8 and the Phase 0 findings are in [`PHASE0.md`](PHASE0.md).
 
 ## How it will work
 
@@ -28,7 +28,7 @@ conda env create -f environment.yml
 conda activate wingman
 ```
 
-This installs the package in editable mode with its dependencies from `pyproject.toml`. For the exact versions the project was tested with, use `pip install -r requirements.lock` followed by `pip install --no-deps -e .` (pins are for Linux x86-64, Python 3.13). Python 3.11 or later is required; development uses 3.13.
+This installs the package in editable mode with its dependencies from `pyproject.toml`. That includes the optional `st-seqviz` (the app's single-sequence viewer; with plain pip it is `pip install -e .[seqviz]`, and the app shows the sequence as text without it). For the exact versions the project was tested with, use `pip install -r requirements.lock` followed by `pip install --no-deps -e .` (pins are for Linux x86-64, Python 3.13). Python 3.11 or later is required; development uses 3.13.
 
 ### Reference files
 
@@ -102,7 +102,7 @@ If a symbol has more than one meaning (`Dl`, `h`), `wingman` lists the candidate
 streamlit run app/streamlit_app.py
 ```
 
-Enter a gene in the sidebar, choose the species and the orthology filter, and press **Run**. The *Orthologs* tab lists what was found; tick or untick rows to choose the sequences to align. The *Alignment* tab shows the codon alignment (multiple or pairwise) with display controls, *Downloads* has the FASTA files, the manifest, and a standalone HTML page of the alignment, and *Run info* has the data releases, QC flags, and the log. If a symbol has more than one meaning, the app lists the candidates to pick from. *Advanced* in the sidebar can ignore the cache for one run, take the ortholog list from the bulk file, or leave out the fly sequence.
+Enter a gene in the sidebar, choose the species and the orthology filter, and press **Run**. The *Orthologs* tab lists what was found; tick or untick rows to choose the sequences to align. The *Alignment* tab shows the codon alignment (multiple or pairwise) with display controls; its *View* switch also offers a protein overview with a sequence logo and conservation bars, a single-sequence view of one CDS with its translation, and a quick distance tree (multiple alignment of three or more sequences), which can also set the row order; *Downloads* has the FASTA files, the manifest, and a standalone HTML page of the alignment, and *Run info* has the data releases, QC flags, and the log. If a symbol has more than one meaning, the app lists the candidates to pick from. *Advanced* in the sidebar can ignore the cache for one run, take the ortholog list from the bulk file, or leave out the fly sequence.
 
 The app reads its settings from the environment or `.env` (see `.env.example`): `WINGMAN_OFFLINE=1` uses only cached responses, and `WINGMAN_REFERENCE_DIR` and `WINGMAN_FLYBASE_RELEASE` say where the FlyBase tables are and which release to use.
 

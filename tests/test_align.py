@@ -650,3 +650,23 @@ def test_pairwise_alignment_is_identical_to_emboss_needle(tmp_path, pair, score)
     assert figure("Similarity") == f"{stats.similar}/{stats.length}"
     assert figure("Gaps") == f"{stats.gaps}/{stats.length}"
     assert float(figure("Score")) == stats.score
+
+
+def test_reorder_changes_only_the_row_order():
+    alignment = align(run("Cdk1").records, "msa")
+    ids = [row.seq_id for row in alignment.rows]
+    order = [ids[0], *reversed(ids[1:])]
+    moved = align_module.reorder(alignment, order)
+    assert [row.seq_id for row in moved.rows] == order
+    assert moved.reference.seq_id == alignment.reference.seq_id
+    check_invariants(moved)
+    stats, before = moved.columns, alignment.columns
+    assert (stats.identity, stats.consensus, stats.reliable) == (
+        before.identity, before.consensus, before.reliable)
+    for new, seq_id in enumerate(order):
+        old = ids.index(seq_id)
+        assert stats.codon_class[new] == before.codon_class[old]
+        assert stats.base_identity[new] == before.base_identity[old]
+    for bad in (ids[:-1], [*ids, ids[0]], [*ids[:-1], "nope"]):
+        with pytest.raises(ValueError):
+            align_module.reorder(alignment, bad)
