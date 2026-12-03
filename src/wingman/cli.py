@@ -1,0 +1,149 @@
+"""The ``wingman`` command. A thin front end: all logic is in the package."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+from wingman import __version__
+from wingman.config import load_env
+from wingman.http import Client, HttpError
+from wingman.models import (
+    STATUS_OK,
+    AmbiguousSymbol,
+    PipelineOptions,
+    PipelineResult,
+    ResolveError,
+)
+from wingman.pipeline import run_pipeline
+from wingman.reference import ReferenceMissing
+from wingman.species import BY_TOKEN, ORTHOLOG_SPECIES
+from wingman.writers import write_batch_summary, write_outputs
+
+EXIT_OK, EXIT_FAILED, EXIT_USAGE = 0, 1, 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    tokens = [s.token for s in ORTHOLOG_SPECIES]
+    parser = argparse.ArgumentParser(
+        prog="wingman",
+        description="Fetch ortholog CDSs for a Drosophila melanogaster gene.",
+    )
+    parser.add_argument("query", nargs="?", metavar="QUERY",
+                        help="gene symbol, annotation ID (CG…), or FBgn")
+    parser.add_argument("--batch", type=Path, metavar="FILE",
+                        help="file with one query per line; # starts a comment")
+    parser.add_argument("--species", nargs="+", choices=tokens, default=tokens, metavar="TOKEN",
+                        help=f"ortholog species (default: all of {', '.join(tokens)})")
+    parser.add_argument("--stringency", choices=["stringent", "all"], default="stringent",
+                        help="Alliance orthology filter (default: stringent)")
+    parser.add_argument("--best-only", action="store_true",
+                        help="keep only orthologs with the best score")
+    parser.add_argument("--all-transcripts", action="store_true",
+                        help="every protein-coding transcript, not just the selected one")
+    parser.add_argument("--no-reference", action="store_true",
+                        help="do not fetch the D. melanogaster CDS")
+    parser.add_argument("--out", type=Path, default=Path("."), metavar="DIR",
+                        help="output directory (default: current directory)")
+    parser.add_argument("--reference-dir", type=Path, metavar="DIR",
+                        help="directory holding the FlyBase tables (default: ./data)")
+    parser.add_argument("--flybase-release", metavar="fb_YYYY_MM",
+                        help="use this FlyBase release of the tables (default: newest present)")
+    parser.add_argument("--cache-dir", type=Path, metavar="DIR",
+                        help="HTTP cache directory (default: WINGMAN_CACHE_DIR or the user cache)")
+    parser.add_argument("--refresh", action="store_true", help="ignore cached responses")
+    parser.add_argument("--offline", action="store_true",
+                        help="use only cached responses; fail on anything not cached")
+    parser.add_argument("-v", "--verbose", action="store_true", help="show progress on stderr")
+    parser.add_argument("--version", action="version", version=f"wingman {__version__}")
+    return parser
+
+
+def read_batch(path: Path) -> list[str]:
+    """Queries from a batch file, one per line.
+
+    Blank lines are ignored. ``#`` starts a comment at the start of a line or
+    after whitespace, so a symbol that contains ``#`` is left alone.
+    """
+    queries = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        query = re.split(r"(?:^|\s)#", line, maxsplit=1)[0].strip()
+        if query:
+            queries.append(query)
+    return queries
+
+
+def _summary(result: PipelineResult) -> str:
+    ok = sum(1 for row in result.rows if row["status"] == STATUS_OK)
+    return (f"{result.query}: {result.resolved.symbol} ({result.fbgn}), "
+            f"{len(result.rows)} rows, {ok} with a CDS")
+
+
+def run_one(query: str, options: PipelineOptions, client: Client, out: Path,
+            verbose: bool) -> dict[str, str]:
+    """Run one query and write its files. Returns a batch-summary entry; never raises
+    for a problem with the query itself."""
+    def progress(stage: str, done: int, total: int) -> None:
+        if verbose:
+            print(f"  {query}: {stage} {done}/{total}", file=sys.stderr)
+
+    entry = {"query": query, "status": "failed", "fbgn": "", "symbol": "", "rows": "",
+             "message": ""}
+    try:
+        result = run_pipeline(query, options, progress, client=client)
+    except AmbiguousSymbol as e:
+        print(f"error: {e}", file=sys.stderr)
+        for c in e.candidates:
+            print(f"  {c.fbgn}\t{c.symbol}\t({c.matched_by}: {c.matched_text})", file=sys.stderr)
+        print("  re-run with the FBgn of the gene you mean", file=sys.stderr)
+        return entry | {"status": "ambiguous", "message": str(e)}
+    except (ResolveError, HttpError, ValueError) as e:
+        print(f"error: {query}: {e}", file=sys.stderr)
+        return entry | {"message": str(e)}
+    paths = write_outputs(result, out)
+    print(_summary(result))
+    for path in paths.values():
+        print(f"  {path}")
+    return entry | {"status": "ok", "fbgn": result.fbgn, "symbol": result.resolved.symbol,
+                    "rows": str(len(result.rows))}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if (args.query is None) == (args.batch is None):
+        parser.error("give exactly one of QUERY or --batch FILE")
+    if args.offline and args.refresh:
+        parser.error("--offline and --refresh cannot be combined")
+    if args.batch is not None and not args.batch.is_file():
+        parser.error(f"batch file not found: {args.batch}")
+    load_env()
+
+    options = PipelineOptions(
+        species=tuple(BY_TOKEN[token] for token in dict.fromkeys(args.species)),
+        stringency=args.stringency,
+        best_only=args.best_only,
+        all_transcripts=args.all_transcripts,
+        reference=not args.no_reference,
+        reference_dir=args.reference_dir,
+        flybase_release=args.flybase_release,
+        cache_dir=args.cache_dir,
+        refresh=args.refresh,
+        offline=args.offline,
+    )
+    queries = [args.query] if args.batch is None else read_batch(args.batch)
+    try:
+        with Client(args.cache_dir, offline=args.offline, refresh=args.refresh) as client:
+            entries = [run_one(q, options, client, args.out, args.verbose) for q in queries]
+    except ReferenceMissing as e:
+        print(f"error: {e}", file=sys.stderr)
+        return EXIT_FAILED
+    if args.batch is not None:
+        print(f"  {write_batch_summary(entries, args.out)}")
+    return EXIT_OK if all(e["status"] == "ok" for e in entries) else EXIT_FAILED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -27,9 +27,8 @@ dev = ["pytest", "ruff"]
 seqviz = ["st-seqviz>=0.1.7"]   # Phase 6
 tree = ["matplotlib"]           # Phase 7
 
-# Enable in Phase 1, when src/wingman/cli.py exists:
-# [project.scripts]
-# wingman = "wingman.cli:main"
+[project.scripts]
+wingman = "wingman.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

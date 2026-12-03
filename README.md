@@ -10,7 +10,7 @@ Species in v1: human, mouse, rat, zebrafish, *Xenopus tropicalis*, *C. elegans*,
 
 ## Status
 
-Early development. The design is complete and written down in [`SPEC.md`](SPEC.md), which is the source of truth. Phase 0 (verification and groundwork) is done: the HTTP layer with its cache and offline mode, the reference-file downloader, settings loading, and recorded test fixtures. The fetch pipeline, the aligner, the viewer, and the `wingman` command are not implemented yet. The plan is in `SPEC.md` section 8 and the Phase 0 findings are in [`PHASE0.md`](PHASE0.md).
+Early development. The design is complete and written down in [`SPEC.md`](SPEC.md), which is the source of truth. The fetch pipeline works: `wingman` resolves a query, finds its orthologs, and writes their CDSs with a manifest and a run log. The aligner and the viewer are not implemented yet. The plan is in `SPEC.md` section 8 and the Phase 0 findings are in [`PHASE0.md`](PHASE0.md).
 
 ## How it will work
 
@@ -58,11 +58,37 @@ To use NCBI credentials or move the HTTP cache, copy `.env.example` to `.env` an
 pytest
 ```
 
-Tests never touch the network: they read a recorded cache in `tests/fixtures/http/`. Live API checks will be marked `live` and run only on request with `pytest -m live`.
+Tests never touch the network: they read a recorded cache in `tests/fixtures/http/`. The whole-pipeline tests also need the FlyBase tables for the release the cache was recorded against: `python scripts/download_reference.py --release fb_2026_03`. Live API checks will be marked `live` and run only on request with `pytest -m live`.
 
-## Planned usage
+## Usage
 
-These commands describe the design and do not work yet:
+```
+wingman Cdk1 --out out/
+```
+
+This writes three files, named by the FlyBase gene ID:
+
+| File | Contents |
+|---|---|
+| `FBgn0004106_ortholog_cds.fasta` | The fly CDS and one CDS per ortholog |
+| `FBgn0004106_manifest.tsv` | One row per sequence: orthology evidence, IDs, transcript choice, QC flags, status |
+| `FBgn0004106_run.log` | Parameters, data releases, and the requests made |
+
+Common options:
+
+| Option | Effect |
+|---|---|
+| `--species human mouse …` | Limit the ortholog species (`human`, `mouse`, `rat`, `zebrafish`, `xtropicalis`, `worm`, `yeast`) |
+| `--stringency all` | Use the Alliance's wider orthology filter instead of `stringent` |
+| `--best-only` | Keep only best-scoring orthologs |
+| `--all-transcripts` | Every protein-coding transcript, not just the selected one |
+| `--no-reference` | Leave out the fly CDS |
+| `--batch FILE` | One query per line; writes `batch_summary.tsv` and continues past bad queries |
+| `--offline` / `--refresh` | Use only cached responses / ignore the cache |
+
+If a symbol has more than one meaning (`Dl`, `h`), `wingman` lists the candidates and exits; run it again with the FBgn you want. Run `wingman --help` for the full list.
+
+Not available yet:
 
 ```
 wingman Cdk1 --align msa --html --out out/

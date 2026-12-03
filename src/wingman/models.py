@@ -30,7 +30,8 @@ class ResolvedGene:
     fbgn: str  # primary FBgn, e.g. "FBgn0004106"
     symbol: str  # current symbol
     annotation_id: str | None  # e.g. "CG5363"; None if not in the annotation table
-    matched_by: str  # "fbgn" | "secondary_fbgn" | "annotation_id" | "symbol" | "synonym"
+    # "fbgn" | "secondary_fbgn" | "annotation_id" (current or secondary) | "symbol" | "synonym"
+    matched_by: str
     source: str = "flybase_tables"  # or "alliance_search"
 
     @property
@@ -44,8 +45,10 @@ class Candidate:
 
     fbgn: str
     symbol: str
-    matched_by: str  # "synonym" (case-exact) | "symbol_case_insensitive"
-    matched_text: str  # the synonym or symbol that matched
+    # "synonym" (case-exact) | "symbol_case_insensitive" | "secondary_fbgn"
+    # | "secondary_annotation_id" (an old ID shared by several current genes)
+    matched_by: str
+    matched_text: str  # the synonym, symbol, or ID that matched
 
 
 class ResolveError(Exception):
@@ -132,7 +135,9 @@ class TranscriptSelection:
 
     mapping: GeneMapping
     choices: tuple[TranscriptChoice, ...]
-    reason: str | None = None  # e.g. "non_coding", "unmapped", "lookup_failed"
+    # "unmapped" | "non_coding" | "no_translation" | "no_refseq_rna" | "lookup_failed"
+    # | "unknown_source"
+    reason: str | None = None
     notes: tuple[str, ...] = ()
 
 
@@ -221,7 +226,9 @@ class CdsFailure:
 
     mapping: GeneMapping
     choice: TranscriptChoice
-    reason: str  # e.g. "not_returned", "ncbi_error"
+    # the negative result's reason ("not_returned", "ncbi_error"), "request_failed",
+    # "protein_<reason>", "ncbi_cds_count", or "no_flybase_release"
+    reason: str
 
 
 # ------------------------------------------------------------------ pipeline outputs

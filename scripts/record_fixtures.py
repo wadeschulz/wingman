@@ -1,8 +1,9 @@
 """Record the offline HTTP cache used by the tests (tests/fixtures/http).
 
-Makes the requests the pipeline will make for every test query, through
-wingman.http and wingman.endpoints, so the cache keys match. Items already in
-the cache are not requested again; use --refresh to fetch everything anew.
+Runs the pipeline for every test query against the live APIs, so the cache
+holds exactly the requests the pipeline makes, plus a few extra items that no
+fly query leads to. Items already in the cache are not requested again; use
+--refresh to fetch everything anew. Needs the FlyBase tables in data/.
 
     python scripts/record_fixtures.py [--cache-dir DIR] [--refresh]
 """
@@ -12,17 +13,21 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import sys
+from collections import Counter
 from pathlib import Path
 
 from wingman import endpoints as ep
 from wingman.config import load_env
 from wingman.http import CACHE_FILENAME, Client
-from wingman.species import BY_ENSEMBL_NAME, BY_TAXON, FLY
+from wingman.models import PipelineOptions
+from wingman.pipeline import run_pipeline
 
-DEFAULT_DIR = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "http"
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_DIR = ROOT / "tests" / "fixtures" / "http"
+DATA_DIR = ROOT / "data"  # the FlyBase tables (scripts/download_reference.py)
 FLYBASE_RELEASE = "fb_2026_03"  # the pinned release (SPEC.md section 7)
 
-# (symbol, FBgn, stringency filters, record every protein-coding transcript)
+# (symbol, FBgn, stringency filters, also run with all_transcripts)
 QUERIES = [
     ("Cdk1", "FBgn0004106", ("stringent",), True),  # primary: one ortholog per species
     ("tin", "FBgn0004110", ("stringent", "all"), False),  # one-to-many; NKX2-5 needs "all"
@@ -37,69 +42,29 @@ EXTRA_GENES = {
 NCBI_GENES = {"852457": "yeast CDC28, to exercise the forced NCBI route"}
 
 
-def strip_version(transcript_id: str) -> str:
-    """``ENST00000419783.3`` and ``FBtr0080051.`` to the unversioned ID."""
-    return transcript_id.split(".", 1)[0] if transcript_id.startswith("ENS") \
-        else transcript_id.rstrip(".")
-
-
-def transcripts_to_fetch(gene: dict, every: bool) -> list[str]:
-    coding = [t["id"] for t in gene.get("Transcript", [])
-              if t.get("biotype") == "protein_coding" and "Translation" in t]
-    canonical = strip_version(gene.get("canonical_transcript") or "")
-    if every or canonical not in coding:
-        return coding
-    return [canonical]
-
-
-def record_sequences(client: Client, gene_ids: list[str], every: bool) -> int:
-    lookups = ep.ensembl_lookup(client, gene_ids)
-    transcripts: list[str] = []
-    for result in lookups.values():
-        # Strain-assembly genes (rat) are looked up so the species filter can be
-        # tested, but their sequences are not needed.
-        if result.ok and result.data["species"] in BY_ENSEMBL_NAME:
-            transcripts += transcripts_to_fetch(result.data, every)
-    for seq_type in ("cds", "protein"):
-        ep.ensembl_sequence(client, transcripts, seq_type)
-    return len(transcripts)
-
-
-def ensembl_ids_for(client: Client, curie: str, taxon: str) -> list[str]:
-    """Stage 3 routes 1 and 2: Alliance cross-references, else Ensembl /xrefs/symbol."""
-    gene = ep.alliance_gene(client, curie)
-    if not gene.ok:
-        return []
-    refs = [x["referencedCurie"] for x in gene.data["gene"].get("crossReferences", [])]
-    ids = sorted({r.split(":", 1)[1] for r in refs if r.startswith("ENSEMBL:")})
-    if ids:
-        return ids
-    species = BY_TAXON[taxon]
-    xref = ep.ensembl_xref_symbol(client, species.ensembl_name, species.xref_id(curie))
-    return sorted({x["id"] for x in (xref.data or []) if x.get("type") == "gene"})
+def record_sequences(client: Client, gene_ids: list[str]) -> None:
+    """Lookup, CDS and protein for genes that no fly query leads to."""
+    for result in ep.ensembl_lookup(client, gene_ids).values():
+        transcript = result.data["canonical_transcript"]
+        tid = transcript.split(".", 1)[0] if transcript.startswith("ENS") \
+            else transcript.rstrip(".")
+        for seq_type in ("cds", "protein"):
+            ep.ensembl_sequence(client, [tid], seq_type)
 
 
 def record_query(client: Client, symbol: str, fbgn: str, filters: tuple[str, ...],
                  every: bool) -> None:
-    curie = f"{FLY.prefix}{fbgn}"
-    ep.alliance_search(client, symbol)
-    ep.alliance_gene(client, curie)
-    ep.flybase_cds(client, fbgn, FLYBASE_RELEASE)
-    orthologs: dict[str, str] = {}
+    """Run the pipeline for one query, once per option set the tests use."""
+    ep.alliance_search(client, symbol)  # the stage 1 fallback, not reached via the tables
+    ep.flybase_cds(client, fbgn, FLYBASE_RELEASE)  # the reference fallback
     for stringency in filters:
-        page = ep.alliance_orthologs(client, curie, stringency).data
-        if page["total"] != page["returnedRecords"]:
-            raise SystemExit(f"{symbol} ({stringency}): paging needed, extend this script")
-        for row in page.get("results", []):
-            gene = row["geneToGeneOrthologyGenerated"]["objectGene"]
-            if gene["taxon"]["curie"] in BY_TAXON:
-                orthologs[gene["primaryExternalId"]] = gene["taxon"]["curie"]
-    gene_ids = [fbgn]
-    for ortholog, taxon in orthologs.items():
-        gene_ids += ensembl_ids_for(client, ortholog, taxon)
-    n = record_sequences(client, gene_ids, every)
-    print(f"{symbol:8} {fbgn}  orthologs={len(orthologs)}  ensembl genes={len(gene_ids)}  "
-          f"transcripts={n}")
+        for all_transcripts in ((False, True) if every else (False,)):
+            options = PipelineOptions(stringency=stringency, all_transcripts=all_transcripts,
+                                      reference_dir=DATA_DIR, flybase_release=FLYBASE_RELEASE)
+            result = run_pipeline(symbol, options, client=client)
+            statuses = Counter(row["status"] for row in result.rows)
+            print(f"{symbol:8} {stringency:9} all_transcripts={all_transcripts!s:5} "
+                  f"rows={len(result.rows)} {dict(statuses)}")
 
 
 def record_ncbi(client: Client, gene_id: str) -> None:
@@ -125,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
             record_query(client, symbol, fbgn, filters, every)
         for symbol in SEARCH_ONLY:
             ep.alliance_search(client, symbol)
-        record_sequences(client, list(EXTRA_GENES), every=False)
+        record_sequences(client, list(EXTRA_GENES))
         for gene_id in NCBI_GENES:
             record_ncbi(client, gene_id)
         stats = dict(client.stats)
