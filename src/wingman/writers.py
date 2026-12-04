@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Write a PipelineResult to disk: FASTA, manifest, run log. SPEC.md section 3, Outputs.
 
 Manifest layout: a block of ``# key: value`` lines, then the column line, then one
@@ -13,8 +14,9 @@ import re
 from pathlib import Path
 
 from wingman.align import CodonAlignment
+from wingman.align.tree import build_tree, newick
 from wingman.models import MANIFEST_COLUMNS, CdsRecord, ManifestRow, PipelineResult
-from wingman.viewer import RenderOptions, render_document
+from wingman.viewer import RenderOptions, render_document, render_tree
 
 FASTA_WIDTH = 60
 NOT_APPLICABLE = "NA"  # header value for a field that has no value, e.g. best= on the query
@@ -239,6 +241,19 @@ def write_alignment(alignment: CodonAlignment, fbgn: str, out_dir: Path) -> dict
     paths["protein"].write_text(protein_aligned_text(alignment), encoding="utf-8", newline="\n")
     paths["codon"].write_text(codon_aligned_text(alignment), encoding="utf-8", newline="\n")
     return paths
+
+
+def write_tree(alignment: CodonAlignment, fbgn: str, out_dir: Path) -> dict[str, Path]:
+    """Write ``{stem}_tree.svg`` (the picture) and ``{stem}_tree.nwk`` (Newick).
+
+    Returns ``{"svg": path, "newick": path}``. Raises ``ValueError`` if the
+    alignment is not an MSA of at least three rows.
+    """
+    tree = build_tree(alignment)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = alignment_stem(alignment, fbgn)
+    return {"svg": _write(out_dir / f"{stem}_tree.svg", render_tree(tree) + "\n"),
+            "newick": _write(out_dir / f"{stem}_tree.nwk", newick(tree) + "\n")}
 
 
 def write_alignment_html(alignment: CodonAlignment, fbgn: str, out_dir: Path,

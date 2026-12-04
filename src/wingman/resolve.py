@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 1: resolve a query (symbol, annotation ID, or FBgn) to a FlyBase gene.
 
 SPEC.md section 3, stage 1.
@@ -14,7 +15,7 @@ from pathlib import Path
 from wingman import endpoints
 from wingman.http import Client
 from wingman.models import AmbiguousSymbol, Candidate, ResolvedGene, UnresolvedSymbol
-from wingman.reference import RELEASE_TAG, ReferenceError, flybase_tables
+from wingman.reference import RELEASE_TAG, ReferenceError, flybase_tables, reading
 
 ORGANISM = "Dmel"
 SPECIES_NAME = "Drosophila melanogaster"  # as Alliance search spells it
@@ -72,7 +73,7 @@ def _rows(path: Path, columns: tuple[str, ...], prefix: str = "") -> Iterator[li
     header, which must be ``columns``.
     """
     header: tuple[str, ...] | None = None
-    with gzip.open(path, "rt", encoding="utf-8", newline="\n") as fh:
+    with reading(path), gzip.open(path, "rt", encoding="utf-8", newline="\n") as fh:
         for number, line in enumerate(fh, 1):
             if line.startswith("##"):
                 if "\t" in line:
@@ -101,8 +102,8 @@ def load_tables(reference_dir: Path, release: str | None = None) -> FlyBaseTable
     """Load the tables from ``reference_dir`` (via ``wingman.reference.flybase_tables``).
 
     Raises ``wingman.reference.ReferenceMissing`` if they are not there, and
-    ``ReferenceError`` if the two files are of different releases or are not in
-    the expected format. Never downloads.
+    ``ReferenceError`` if the two files are of different releases, cannot be
+    read, or are not in the expected format. Never downloads.
     """
     paths = flybase_tables(Path(reference_dir), release)
     annotation, synonym = paths["fbgn_annotation"], paths["fb_synonym"]

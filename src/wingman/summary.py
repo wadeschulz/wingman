@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Views of a PipelineResult for a front end: table, selection, notices, QC summary.
 
 Pure functions with no Streamlit in them, so the app stays thin and these can
@@ -10,6 +11,8 @@ from collections.abc import Iterable, Mapping, Sequence
 
 import pandas as pd
 
+from wingman import __license__, __version__
+from wingman.align import CodonAlignment
 from wingman.models import (
     MANIFEST_COLUMNS,
     STATUS_FAILED,
@@ -18,8 +21,18 @@ from wingman.models import (
     CdsRecord,
     PipelineResult,
 )
+from wingman.viewer.render import RenderOptions, choose_layout
 
 WARNING, INFO = "warning", "info"
+
+ABOUT = (
+    f"**wingman {__version__}**, licence {__license__}. It comes with no warranty; see "
+    "`LICENSE` and `THIRD_PARTY_NOTICES.md` in the source.\n\n"
+    "Orthology is from the Alliance of Genome Resources. Sequences are from Ensembl, "
+    "NCBI RefSeq, and FlyBase. The Run info tab lists the release of each for a run. "
+    "Alignments are made with FAMSA (multiple) and Biopython (pairwise). Please cite "
+    "the sources and tools you use."
+)
 
 # The manifest columns shown first in the table; the rest follow in manifest order.
 LEADING_COLUMNS: tuple[str, ...] = (
@@ -91,6 +104,28 @@ def notices(result: PipelineResult) -> list[tuple[str, str]]:
         if missing:
             out.append((INFO, "No ortholog in: " + ", ".join(missing) + "."))
     return out
+
+
+def fit_notes(alignment: CodonAlignment, asked: RenderOptions, shown: RenderOptions,
+              max_cells: int) -> list[str]:
+    """What to tell the reader when ``viewer.render.fit_options`` changed the options.
+
+    ``asked`` is what the controls say and ``shown`` what is drawn.
+    """
+    notes = []
+    cells = len(alignment.rows) * alignment.n_columns
+    was, now = choose_layout(alignment, asked), choose_layout(alignment, shown)
+    if was != now:
+        notes.append(
+            f"This alignment has {cells:,} codon cells ({len(alignment.rows)} sequences by "
+            f"{alignment.n_columns} columns), more than the {max_cells:,} that the {was} "
+            "layout can draw at once, so a window of it is shown. Step through it with "
+            "the first codon column, or download the whole alignment on the Downloads tab.")
+    if now == "windowed" and shown.window_width < asked.window_width:
+        notes.append(
+            f"With {len(alignment.rows)} sequences the window is limited to "
+            f"{shown.window_width} columns.")
+    return notes
 
 
 def qc_summary(records: Sequence[CdsRecord]) -> pd.DataFrame:

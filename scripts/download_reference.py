@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Download the reference files wingman needs (skips files already present).
 
 The destination is ``--dir``, else ``WINGMAN_REFERENCE_DIR``, else ``./data`` if it

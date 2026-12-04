@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Reference files: the FlyBase bulk tables and the Alliance orthology file.
 
 These are downloaded on demand into a reference directory and are never
@@ -19,7 +20,8 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -54,6 +56,17 @@ class ReferenceError(Exception):
 
 class ReferenceMissing(ReferenceError):
     """A reference file is not in the reference directory."""
+
+
+@contextmanager
+def reading(path: Path) -> Iterator[None]:
+    """Turn a failure to read ``path`` (truncated, not gzip, not UTF-8) into ``ReferenceError``."""
+    try:
+        yield
+    except (OSError, EOFError, UnicodeDecodeError) as e:
+        raise ReferenceError(
+            f"{path.name} in {path.parent} cannot be read ({e}). Download it again: "
+            f"python scripts/download_reference.py --force --dir {path.parent}") from e
 
 
 @dataclass(frozen=True)

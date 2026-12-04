@@ -10,9 +10,34 @@ Species in v1: human, mouse, rat, zebrafish, *Xenopus tropicalis*, *C. elegans*,
 
 ## Status
 
-Early development. The design is complete and written down in [`SPEC.md`](SPEC.md), which is the source of truth. The fetch pipeline, the aligner, and the codon view work: `wingman` resolves a query, finds its orthologs, writes their CDSs with a manifest and a run log, and can write a codon-aware alignment (multiple or pairwise) as FASTA and as a standalone HTML page. The Streamlit app runs the same steps from a browser and adds an overview, a single-sequence view, and a distance tree. The plan is in `SPEC.md` section 8 and the Phase 0 findings are in [`PHASE0.md`](PHASE0.md).
+Version 0.0.1. Everything in the plan is built: the fetch pipeline, the aligner, the codon view, the command line, and the Streamlit app with its overview, single-sequence, and tree views. The design and every decision behind it are in [`SPEC.md`](SPEC.md); what was verified before implementation started is in [`PHASE0.md`](PHASE0.md), and open items are in [`TODO.md`](TODO.md).
 
-## How it will work
+## Quick start
+
+```
+conda env create -f environment.yml
+conda activate wingman
+python scripts/download_reference.py     # FlyBase symbol tables, about 12 MB, once
+wingman Cdk1 --align msa --html --out out/
+streamlit run app/streamlit_app.py
+```
+
+The `wingman` line takes about half a minute the first time (responses are cached after that) and prints:
+
+```
+Cdk1: Cdk1 (FBgn0004106), 8 rows, 8 with a CDS
+  out/FBgn0004106_ortholog_cds.fasta
+  out/FBgn0004106_manifest.tsv
+  out/FBgn0004106_run.log
+  out/FBgn0004106_protein_aligned.fasta
+  out/FBgn0004106_codon_aligned.fasta
+  out/FBgn0004106_alignment.html
+  msa: 8 sequences, 336 codon columns; FAMSA 2.5.2 (pyfamsa 0.7.0), PFASUM43, guide tree upgma
+```
+
+Open `out/FBgn0004106_alignment.html` in a browser to see the alignment. The numbers can change as the databases are updated.
+
+## How it works
 
 1. Resolve the query to a FlyBase gene ID (FlyBase bulk tables, with Alliance search as a fallback).
 2. Get orthologs from the Alliance of Genome Resources.
@@ -58,7 +83,7 @@ To use NCBI credentials, or to move the HTTP cache or the reference directory, c
 pytest
 ```
 
-Tests never touch the network: they read a recorded cache in `tests/fixtures/http/`. The whole-pipeline tests also need the FlyBase tables for the release the cache was recorded against: `python scripts/download_reference.py --release fb_2026_03`. Live API checks will be marked `live` and run only on request with `pytest -m live`. `pytest -m emboss` compares the pairwise alignments with EMBOSS needle, column by column; it needs `needle` on the PATH (EMBOSS is not a dependency).
+Tests never touch the network: they read a recorded cache in `tests/fixtures/http/`. The whole-pipeline tests also need the FlyBase tables for the release the cache was recorded against: `python scripts/download_reference.py --release fb_2026_03`. There are no tests against the live APIs: `python scripts/record_fixtures.py` re-records the cache from them, and the tests then show any change in what they return. `pytest -m emboss` compares the pairwise alignments with EMBOSS needle, column by column; it needs `needle` on the PATH (EMBOSS is not a dependency).
 
 ## Usage
 
@@ -88,9 +113,10 @@ Common options:
 | `--align pairwise` | Also align two sequences (Biopython, BLOSUM62): the fly sequence and the first ortholog, or the two named with `--pair SEQID_A SEQID_B` |
 | `--html` | With `--align`, also write the alignment as a standalone HTML page (no JavaScript; opens in any browser and prints with blocks kept whole) |
 | `--html-scheme`, `--html-compare differences`, `--html-highlight 80`, … | Display options for the page: layout, rows shown, colours, differences from the fly sequence, highlighting of conserved columns (`wingman --help` lists them) |
+| `--tree` | With `--align msa`, also write a quick distance tree of the aligned proteins: `FBgn0004106_tree.svg` (a picture) and `FBgn0004106_tree.nwk` (Newick). It shows similarity; it is not a phylogeny |
 | `--guide-tree`, `--gap-open`, `--gap-extend` | Aligner settings: the FAMSA guide tree for `msa`; gap penalties for `pairwise` (defaults 10 and 0.5, as in EMBOSS needle) |
 | `--batch FILE` | One query per line; writes `batch_summary.tsv` and continues past bad queries |
-| `--offline` / `--refresh` | Use only cached responses / ignore the cache |
+| `--offline` / `--refresh` | Use only cached responses / ignore the cache. Offline works only for genes that were fetched before: `--orthologs file` supplies the ortholog list without the network, but gene records and sequences still come from the Alliance and Ensembl |
 
 `--align msa` adds `FBgn0004106_protein_aligned.fasta` and `FBgn0004106_codon_aligned.fasta`; the codon file has three nucleotides per protein column and `---` for a gap, and leaves out the stop codon. `--align pairwise` writes the same two files named `FBgn0004106_{A}_vs_{B}_…` and prints identity, similarity, gaps, and score. Sequence IDs are the first word of each FASTA header (`Dmel_FBtr0080051`, `Hsap_ENST00000395284`). `--html` adds `FBgn0004106_alignment.html`: each sequence as codons with the amino acid beneath, in blocks of 30 codons, with a consensus row, an identity bar, and a tooltip on every codon.
 
@@ -104,21 +130,44 @@ streamlit run app/streamlit_app.py
 
 Enter a gene in the sidebar, choose the species and the orthology filter, and press **Run**. The *Orthologs* tab lists what was found; tick or untick rows to choose the sequences to align. The *Alignment* tab shows the codon alignment (multiple or pairwise) with display controls; its *View* switch also offers a protein overview with a sequence logo and conservation bars, a single-sequence view of one CDS with its translation, and a quick distance tree (multiple alignment of three or more sequences), which can also set the row order; *Downloads* has the FASTA files, the manifest, and a standalone HTML page of the alignment, and *Run info* has the data releases, QC flags, and the log. If a symbol has more than one meaning, the app lists the candidates to pick from. *Advanced* in the sidebar can ignore the cache for one run, take the ortholog list from the bulk file, or leave out the fly sequence.
 
+**Large alignments.** The codon view draws the whole alignment up to 50,000 codon cells (sequences times columns) and a window of 150 columns above that; move the window with *First codon column*. No layout draws more than 200,000 cells at once in the app. The standalone HTML page always holds the whole alignment, about 135 bytes per codon and 60 per gap, and the app and `wingman` say so when it will be large. The tree is offered for up to 300 sequences.
+
 The app reads its settings from the environment or `.env` (see `.env.example`): `WINGMAN_OFFLINE=1` uses only cached responses, and `WINGMAN_REFERENCE_DIR` and `WINGMAN_FLYBASE_RELEASE` say where the FlyBase tables are and which release to use.
+
+## When something goes wrong
+
+`wingman` exits with 0 when every query succeeded, 1 when one failed, and 2 for a mistake on the command line. Errors are one line on standard error; the app shows the same messages.
+
+| Message | What to do |
+|---|---|
+| `FlyBase table … not found in …` | Run the `download_reference.py` command the message gives |
+| `… cannot be read (…). Download it again` | A table is truncated or damaged: run the command with `--force` |
+| `no D. melanogaster gene matches …` | Check the spelling and the capitalisation (`Dl` and `dl` are different genes), or use the FBgn |
+| `… is ambiguous` with a list of candidates | Run again with the FBgn of the gene you mean; the app lets you pick |
+| `offline and not cached: …` | `--offline` (or `WINGMAN_OFFLINE=1`) was set and the query needs a response that was never fetched: run it once online |
+| `GET https://… after 4 attempts` | A data source did not answer. Run again; responses already fetched are cached |
+| `cannot open the HTTP cache …` | The cache directory is not writable or the file is damaged: use `--cache-dir` / `WINGMAN_CACHE_DIR`, or delete the file |
+| `cannot write the output files in …` | `--out` is a file or is not writable |
+| `unexpected …Error` | A bug. `--verbose` prints the traceback; in a batch the other queries still run |
+
+A sequence that could not be fetched does not fail the run: its row in the manifest has `status` `failed` or `skipped` and a `reason`, and the run log has the requests. In a batch, `batch_summary.tsv` has one line per query with its status and message.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
 | `src/wingman/` | The package. All logic lives here |
-| `scripts/` | `download_reference.py` and `generate_logo.py` |
+| `app/` | The Streamlit app, and the vendored MSAViewer script under `app/static/msa/` |
+| `scripts/` | `download_reference.py`, `record_fixtures.py` (re-records the test cache; live), and `generate_logo.py` |
 | `tests/` | Tests, and saved API responses under `tests/fixtures/` |
 | `assets/` | Logo files, regenerated with `python scripts/generate_logo.py` |
 | `data/` | Downloaded reference files and run outputs; contents are git-ignored |
 | `.env.example` | Template for optional local settings |
+| `requirements.lock` | Exact versions the project was tested with |
 | `SPEC.md` | The specification |
 | `PHASE0.md` | What was verified before implementation started |
 | `TODO.md` | Open items outside the main plan |
+| `THIRD_PARTY_NOTICES.md` | Licences of the dependencies and the vendored script, and the data sources' terms |
 
 ## Data sources
 
@@ -126,4 +175,6 @@ wingman reads from the [Alliance of Genome Resources](https://www.alliancegenome
 
 ## Licence
 
-GPL-3.0-or-later. See [`LICENSE`](LICENSE).
+GPL-3.0-or-later; see [`LICENSE`](LICENSE). wingman comes with no warranty. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) lists the licences of the packages it uses and of the vendored MSAViewer script, and where to find each data source's terms.
+
+If you publish results made with wingman, cite the data sources whose sequences and orthology calls you used (the manifest records their releases), and FAMSA or Biopython for the alignment; the references are in the notices file.

@@ -68,6 +68,9 @@ def test_start_page(app):
     assert "press **Run**" in app.markdown[0].value
     assert len(app.tabs) == 0 and app.session_state["result"] is None
     assert app.sidebar.caption[0].value == "Offline: only cached responses are used."
+    assert [expander.label for expander in app.sidebar.expander] == ["Advanced", "About"]
+    assert 'key="advanced"' in Path(APP).read_text(encoding="utf-8")  # keeps it open or closed
+    assert summary.ABOUT in texts(app.sidebar.markdown)
     app.button(key="run").click().run()
     assert texts(app.info) == ["Enter a gene symbol, annotation ID, or FBgn."]
     assert app.session_state["running"] is False
@@ -267,6 +270,8 @@ def test_zero_ortholog_query(app):
 def test_unresolved_and_missing_reference(monkeypatch, app, tmp_path):
     submit(app, "no_such_gene_xyz")
     assert len(app.error) == 1 and app.session_state["result"] is None
+    # Offline, an unknown symbol is a cache miss: the message says what to do about it.
+    assert "offline" in app.error[0].value and "not in the cache" in app.error[0].value
     # A result is replaced by the error of the next run, not left on screen.
     submit(app, "Cdk1")
     assert len(app.tabs) == 4
@@ -498,3 +503,110 @@ def test_tree_view_and_order_rows_by_tree(app):
     assert "The tree needs a multiple alignment of at least three sequences." in texts(app.info)
     app.segmented_control(key="view").set_value("codon").run()
     assert [row["seq"] for row in view(app).rows if row["kind"] == "seq"] == CDK1_IDS[:2]
+
+
+# --------------------------------------------------------- error states, large data
+
+
+def test_unexpected_error_is_reported_and_the_form_stays_usable(monkeypatch, app, capsys):
+    import wingman.pipeline as pipeline_module
+    real = pipeline_module.run_pipeline
+
+    def boom(query, options=None, progress=None):
+        raise RuntimeError("surprise")
+
+    monkeypatch.setattr(pipeline_module, "run_pipeline", boom)
+    submit(app, "Cdk1")  # no exception reaches Streamlit
+    (error,) = app.error
+    assert "unexpected error: Cdk1: RuntimeError: surprise" in error.value
+    assert "Traceback" in capsys.readouterr().err  # the details go to the terminal
+    assert app.session_state["running"] is False and app.session_state["pending"] is None
+    assert not app.button(key="run").disabled and not app.text_input(key="query").disabled
+    monkeypatch.setattr(pipeline_module, "run_pipeline", real)
+    submit(app, "Cdk1")
+    assert not app.error and len(app.tabs) == 4
+
+
+@pytest.mark.parametrize("error, text", [
+    ("HttpError", "The run did not finish: Cdk1: GET https://x: HTTP 503 after 4 attempts. If "),
+    ("CacheError", "cannot open the HTTP cache"),
+    ("ReferenceError", "cannot be read"),
+])
+def test_request_and_setup_failures_have_their_own_messages(monkeypatch, app, error, text):
+    import wingman.pipeline as pipeline_module
+    from wingman.http import CacheError, HttpError
+    from wingman.reference import ReferenceError as WingmanReferenceError
+
+    raised = {"HttpError": HttpError("GET https://x: HTTP 503 after 4 attempts"),
+              "CacheError": CacheError("cannot open the HTTP cache /x: denied"),
+              "ReferenceError": WingmanReferenceError("fb.tsv.gz in /x cannot be read")}[error]
+
+    def fail(query, options=None, progress=None):
+        raise raised
+
+    monkeypatch.setattr(pipeline_module, "run_pipeline", fail)
+    submit(app, "Cdk1")
+    (shown,) = app.error
+    assert text in shown.value and "bug" not in shown.value
+    assert app.session_state["running"] is False and not app.button(key="run").disabled
+
+
+def test_selection_with_fewer_than_two_alignable_sequences(app):
+    submit(app, "Cdk1", all_transcripts=True)
+    result = app.session_state["result"]
+    duplicate = next(r for r in result.records if r.duplicate_of)
+    positions = [i for i, row in enumerate(result.rows)
+                 if row["seq_id"] in (duplicate.seq_id, duplicate.duplicate_of)]
+    assert len(positions) == 2
+    app.session_state[f"rows_{app.session_state['run_id']}"] = {"selection": {"rows": positions}}
+    open_tab(app, "Alignment")
+    assert not app.get("html") and not app.get("iframe")
+    assert any("Fewer than two of the selected sequences can be aligned" in text
+               for text in texts(app.info))
+    assert any(duplicate.seq_id in text and "identical to" in text
+               for text in texts(app.caption))
+    for name in ("overview", "sequence", "tree"):  # the other views get no further either
+        app.session_state["view"] = name
+        app.run()
+        assert not app.exception and not app.get("iframe")
+    open_tab(app, "Downloads")
+    assert [button.key for button in app.download_button] == ["dl_fasta", "dl_manifest",
+                                                              "dl_log"]
+
+
+def test_alignment_too_large_to_draw_whole(monkeypatch, app):
+    """The limits are lowered so that Cdk1 (8 x 336 = 2,688 codon cells) is over them."""
+    import importlib
+
+    import wingman.align.tree as tree_module
+
+    # Not "import wingman.viewer.render": the package exports a function of that name.
+    render_module = importlib.import_module("wingman.viewer.render")
+    monkeypatch.setattr(render_module, "MAX_FULL_CELLS", 1000)
+    monkeypatch.setattr(tree_module, "MAX_ROWS", 7)
+    submit(app, "Cdk1")
+    app.session_state["layout"] = "scroll"
+    open_tab(app, "Alignment")
+    parsed = view(app)
+    assert parsed.view["data-layout"] == "windowed" and parsed.blocks == [(1, 125)]
+    notes = texts(app.info)
+    assert any("2,688 codon cells (8 sequences by 336 columns), more than the 1,000 that the "
+               "scroll layout can draw at once" in note for note in notes)
+    assert any("the window is limited to 125 columns" in note for note in notes)
+    # The window can still be moved and narrowed; a narrower one needs no note.
+    app.number_input(key="window_start").set_value(301).run()
+    app.number_input(key="window_width").set_value(20).run()
+    assert view(app).blocks == [(301, 320)]
+    assert not any("the window is limited" in note for note in texts(app.info))
+
+    app.segmented_control(key="view").set_value("tree").run()
+    assert not app.get("iframe")
+    assert any("limited to 7 sequences; this alignment has 8" in note
+               for note in texts(app.info))
+    app.session_state["tree_order"] = True  # ignored while no tree is offered
+    app.segmented_control(key="view").set_value("codon").run()
+    assert [row["seq"] for row in view(app).rows if row["kind"] == "seq"] == CDK1_IDS
+
+    open_tab(app, "Downloads")
+    assert any("2,688 codon cells" in text and "MB" in text for text in texts(app.caption))
+    assert "dl_html" in [button.key for button in app.download_button]

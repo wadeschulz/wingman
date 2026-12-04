@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tree -> inline SVG (SPEC.md section 5, "Tree (stretch)").
 
 ``render_tree()`` is a pure function. Its output is one ``<svg>`` element with

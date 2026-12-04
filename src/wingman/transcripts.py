@@ -1,9 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 4: choose the transcript(s) for each mapped gene. SPEC.md section 3, stage 4."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -31,6 +32,7 @@ def select_transcripts(
     *,
     all_transcripts: bool = False,
     flybase_release: str | None = None,
+    on_step: Callable[[], None] | None = None,
 ) -> list[TranscriptSelection]:
     """One ``TranscriptSelection`` per mapping, in input order.
 
@@ -44,7 +46,8 @@ def select_transcripts(
     transcript, from the seq region and the species table.
 
     A request that fails outright gives ``reason="lookup_failed"`` for the
-    genes it covered; only ``CacheMiss`` is raised.
+    genes it covered; only ``CacheMiss`` is raised. ``on_step`` is called once
+    per mapping, when its selection is made.
     """
     gene_ids = [m.source_gene_id for m in mappings
                 if m.route is not None and m.source == "ensembl" and m.source_gene_id]
@@ -73,6 +76,8 @@ def select_transcripts(
             selection = TranscriptSelection(mapping, (), "unknown_source",
                                             (f"unknown source {mapping.source!r}",))
         selections.append(selection)
+        if on_step is not None:
+            on_step()
     return selections
 
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """run_pipeline(): stages 1-5, from a query to CDS records and manifest rows.
 
 Alignment is not part of the pipeline (SPEC.md section 1); it is a separate
@@ -6,6 +7,8 @@ entry point that works on ``PipelineResult.records``.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date
 from functools import lru_cache
@@ -121,31 +124,36 @@ def run_pipeline(
         mappings = [reference_mapping(resolved)] if options.reference else []
         total = len(mappings) + len(orthologs)
         progress("idmap", 0, total)
-        mappings += map_orthologs(client, orthologs, options.routes)
+        mappings += map_orthologs(client, orthologs, options.routes,
+                                  on_step=_stepper(progress, "idmap", total, len(mappings)))
         progress("idmap", total, total)
 
         progress("transcripts", 0, total)
+        step = _stepper(progress, "transcripts", total)
         selections = []
         if options.reference:  # the reference is always one transcript
-            selections += select_transcripts(client, mappings[:1], flybase_release=release)
+            selections += select_transcripts(client, mappings[:1], flybase_release=release,
+                                             on_step=step)
         selections += select_transcripts(
             client, mappings[len(selections):], all_transcripts=options.all_transcripts,
-            flybase_release=release)
+            flybase_release=release, on_step=step)
         progress("transcripts", total, total)
 
         n_choices = sum(len(s.choices) for s in selections)
         progress("cds", 0, n_choices)
+        step = _stepper(progress, "cds", n_choices)
         n_reference = 1 if options.reference else 0
         outcomes = fetch_cds(client, selections[:n_reference], role="query",
-                             flybase_release=release)
-        outcomes += fetch_cds(client, selections[n_reference:], flybase_release=release)
-        outcomes = unique_seq_ids(outcomes)
+                             flybase_release=release, on_step=step)
+        outcomes += fetch_cds(client, selections[n_reference:], flybase_release=release,
+                              on_step=step)
         evidence = {o.gene_curie: o for o in orthologs}
         outcomes = [
             replace(o, ortholog=evidence.get(o.mapping.gene_curie))
             if isinstance(o, CdsRecord) and o.role == "ortholog" else o
             for o in outcomes
         ]
+        outcomes = unique_seq_ids(outcomes)
         progress("cds", n_choices, n_choices)
 
         ensembl, _, genomes = endpoints.ensembl_release(client).partition(".")
@@ -174,18 +182,59 @@ def run_pipeline(
             client.close()
 
 
+def _stepper(progress: Progress, stage: str, total: int, done: int = 0) -> Callable[[], None]:
+    """A callback that reports one more item of ``stage`` done each time it is called.
+
+    It stops short of ``total``: the pipeline reports the end of a stage itself,
+    once, after the work that follows the last item (batched lookups).
+    """
+    count = done
+
+    def step() -> None:
+        nonlocal count
+        count += 1
+        if count < total:
+            progress(stage, count, total)
+
+    return step
+
+
+_PLACEHOLDER_SYMBOL = re.compile(r"LOC\d+$")  # NCBI's name for a gene with no symbol yet
+
+
+def _standing(record: CdsRecord) -> tuple[int, int, int, int]:
+    """How good a claim ``record``'s gene has on a transcript; larger is better.
+
+    Orthology evidence first (methods that call it, best score, best reverse
+    score), then a real symbol over a ``LOC`` placeholder.
+    """
+    ortholog = record.ortholog
+    evidence = ((ortholog.method_count, int(ortholog.best), int(ortholog.best_reverse))
+                if ortholog is not None else (0, 0, 0))
+    return (*evidence, int(not _PLACEHOLDER_SYMBOL.match(record.mapping.symbol)))
+
+
 def unique_seq_ids(outcomes: list[CdsRecord | CdsFailure]) -> list[CdsRecord | CdsFailure]:
-    """Keep the first record of each ``seq_id``.
+    """Keep one record of each ``seq_id``; the order of the outcomes is unchanged.
 
     Two Alliance genes can map to the same Ensembl gene and so to the same
-    transcript. The later one becomes a row with no sequence and the reason
+    transcript. One keeps the sequence: the gene with the better orthology
+    evidence, then the one with a real symbol rather than a ``LOC`` placeholder,
+    then the earlier one (rat Fau, not LOC102548890, for fly ``RpS30``). The
+    others become rows with no sequence and the reason
     ``same_transcript_as:{gene}``, which keeps ``seq_id`` unique in every output.
+    Records must already carry their ``ortholog`` evidence.
     """
-    first: dict[str, str] = {}  # seq_id -> gene CURIE of the record that has it
+    keeper: dict[str, CdsRecord] = {}
+    for outcome in outcomes:
+        if isinstance(outcome, CdsRecord):
+            held = keeper.get(outcome.seq_id)
+            if held is None or _standing(outcome) > _standing(held):
+                keeper[outcome.seq_id] = outcome
     out: list[CdsRecord | CdsFailure] = []
     for outcome in outcomes:
         if isinstance(outcome, CdsRecord):
-            owner = first.setdefault(outcome.seq_id, outcome.mapping.gene_curie)
+            owner = keeper[outcome.seq_id].mapping.gene_curie
             if owner != outcome.mapping.gene_curie:
                 outcome = CdsFailure(outcome.mapping, outcome.choice,
                                      f"{SAME_TRANSCRIPT}:{owner}")

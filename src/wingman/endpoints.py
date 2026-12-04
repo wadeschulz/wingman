@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """One function per remote endpoint: the URL, its parameters, and its cache key.
 
 No parsing or selection logic lives here. The pipeline stages and

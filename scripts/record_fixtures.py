@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Record the offline HTTP cache used by the tests (tests/fixtures/http).
 
 Runs the pipeline for every test query against the live APIs, so the cache

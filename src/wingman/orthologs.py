@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 2: orthologs of a fly gene from the Alliance. SPEC.md section 3, stage 2.
 
 Two sources give the same ``Ortholog`` records: the live API (``fetch_orthologs``)
@@ -16,7 +17,7 @@ from typing import Any
 from wingman import endpoints
 from wingman.http import Client, HttpError
 from wingman.models import Ortholog
-from wingman.reference import ReferenceError
+from wingman.reference import ReferenceError, reading
 from wingman.species import BY_TAXON, FLY, ORTHOLOG_SPECIES, Species
 
 STRINGENCIES = ("stringent", "all")  # any other value is answered with a silent zero
@@ -88,8 +89,8 @@ class OrthologyFile:
 def load_orthology_file(path: Path) -> OrthologyFile:
     """Read the bulk file, keeping rows whose first gene is a D. melanogaster gene.
 
-    Raises ``ReferenceError`` if the header says the file is not the stringent
-    set, or the column line or a row is not as expected. The file has no
+    Raises ``ReferenceError`` if the file cannot be read, the header says it is
+    not the stringent set, or the column line or a row is not as expected. The file has no
     confidence value; every row passed the strict filter, so ``strict_filter``
     is True and ``moderate_filter`` is left False. Method names are sorted, as
     the API returns them.
@@ -97,7 +98,7 @@ def load_orthology_file(path: Path) -> OrthologyFile:
     header: dict[str, str] = {}
     by_gene: dict[str, list[Ortholog]] = {}
     columns_seen = False
-    with gzip.open(path, "rt", encoding="utf-8") as lines:
+    with reading(path), gzip.open(path, "rt", encoding="utf-8") as lines:
         for number, line in enumerate(lines, 1):
             line = line.rstrip("\n")
             if not line:

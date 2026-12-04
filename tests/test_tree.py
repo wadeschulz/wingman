@@ -17,8 +17,10 @@ from wingman.align.tree import (
     TreeNode,
     build_tree,
     distances,
+    newick,
     tree_available,
     tree_order,
+    tree_problem,
 )
 from wingman.viewer import colors
 from wingman.viewer.tree import TREE_CAPTION, render_tree, scale_length
@@ -191,6 +193,8 @@ def test_pairwise_and_small_alignments_are_refused():
         with pytest.raises(ValueError, match="at least 3 sequences"):
             build_tree(small)
     assert tree_available(align(records[:3], "msa"))
+    assert "at least three sequences" in tree_problem(pairwise)
+    assert tree_problem(align(records[:3], "msa")) is None
 
 
 @pytest.mark.parametrize("n", [3, 5])
@@ -340,3 +344,82 @@ def test_scale_length_is_round():
 def test_caption_says_what_the_tree_is():
     for words in ("not a phylogeny", "neighbour joining", "BLOSUM62", "midpoint", "gap"):
         assert words in TREE_CAPTION
+
+
+def biopython_distances(sequences):
+    """The reference implementation ``distances`` must agree with (slow: a Python loop)."""
+    from Bio.Align import MultipleSeqAlignment
+    from Bio.Phylo.TreeConstruction import DistanceCalculator
+    from Bio.Seq import Seq
+    from Bio.SeqRecord import SeqRecord
+
+    names = [f"r{index}" for index in range(len(sequences))]
+    matrix = DistanceCalculator("blosum62").get_distance(MultipleSeqAlignment(
+        [SeqRecord(Seq(sequence), id=name) for name, sequence in zip(names, sequences)]))
+    return [[0.0 if a == b else min(1.0, max(0.0, float(matrix[a, b]))) for b in names]
+            for a in names]
+
+
+@pytest.mark.parametrize("query", ["Cdk1", "tin", "mt:CoI"])
+def test_distances_equal_biopython_on_recorded_alignments(query):
+    alignment = align(run(query).records, "msa")
+    sequences = ["".join(cell.aa_aligner or "-" for cell in row.cells)
+                 for row in alignment.rows]
+    assert distances(sequences) == biopython_distances(sequences)
+
+
+def test_distances_equal_biopython_on_gaps_stops_and_placeholders():
+    rng = random.Random(3)
+    sequences = ["".join(rng.choice("ACDEFGHIKLMNPQRSTVWYXBZ-*") for _ in range(60))
+                 for _ in range(12)] + ["-" * 60, "X" * 60, "XX" + "-" * 58, "*" * 60]
+    assert distances(sequences) == biopython_distances(sequences)
+    assert distances([]) == [] and distances(["ACD"]) == [[0.0]]
+    with pytest.raises(ValueError, match="one length"):
+        distances(["ACD", "AC"])
+    with pytest.raises(ValueError, match="'U'"):
+        distances(["ACD", "ACU"])
+
+
+def test_tree_is_not_offered_above_the_row_limit(monkeypatch):
+    import wingman.align.tree as tree_module
+
+    alignment = align(run("Cdk1").records, "msa")
+    monkeypatch.setattr(tree_module, "MAX_ROWS", 7)
+    assert not tree_available(alignment)
+    assert "limited to 7 sequences; this alignment has 8" in tree_problem(alignment)
+    assert len(build_tree(alignment).leaf_order) == 8  # the limit is advice, not a refusal
+
+
+def test_tree_of_a_few_hundred_rows_is_quick():
+    rng = random.Random(1)
+    base = [rng.choice("ACDEFGHIKLMNPQRSTVWY") for _ in range(300)]
+    records = []
+    for index in range(120):
+        protein = list(base)
+        for _ in range(60):
+            protein[rng.randrange(300)] = rng.choice("ACDEFGHIKLMNPQRSTVWY")
+        records.append(from_protein(f"s{index}", "M" + "".join(protein)))
+    alignment = align(records, "msa")
+    import time
+    started = time.perf_counter()
+    tree = build_tree(alignment)
+    assert time.perf_counter() - started < 10  # 0.3 s here; the Biopython loop took 30 s
+    assert sorted(tree.leaf_order) == sorted(row.seq_id for row in alignment.rows)
+
+
+def test_newick_round_trips_through_biopython():
+    import io
+
+    from Bio import Phylo
+
+    alignment = align(run("Cdk1").records, "msa")
+    tree = build_tree(alignment)
+    text = newick(tree)
+    assert text.endswith(";") and text.count("(") == text.count(")") and "\n" not in text
+    read = Phylo.read(io.StringIO(text), "newick")
+    assert [leaf.name for leaf in read.get_terminals()] == list(tree.leaf_order)
+    expected = leaf_distances(tree.root)
+    assert len(expected) == 28
+    for pair, length in expected.items():  # the same tree: every leaf-to-leaf distance agrees
+        assert read.distance(*pair) == pytest.approx(length, abs=1e-5)
+    assert read.root.branch_length is None  # the root has no length

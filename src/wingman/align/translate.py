@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The codon alignment model, aligner input, and back-translation (SPEC.md section 4).
 
 Proteins are aligned and the result is threaded back onto the codons: every

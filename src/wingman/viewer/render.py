@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """CodonAlignment -> HTML for the codon detail viewer (SPEC.md section 5).
 
 ``render()`` is a pure function. Its output has inline CSS, no JavaScript, and
@@ -13,9 +14,10 @@ of their own; ``<b>``, ``<i>`` and ``<u>`` are used only for their short names.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import escape
 
+from wingman import __version__
 from wingman.align import CodonAlignment
 from wingman.align.stats import IDENTICAL, SYNONYMOUS
 from wingman.align.translate import AlignedRow
@@ -27,6 +29,15 @@ COMPARE = ("all", "differences")
 DIFFERENCE_LEVELS = ("aa", "codon")
 
 MAX_SCROLL_CELLS = 50_000  # codon cells; above this the default layout is windowed
+MAX_FULL_CELLS = 200_000  # codon cells; the most an interactive view draws at once
+MIN_WINDOW_WIDTH = 10  # codons; the narrowest window a size limit leaves
+BYTES_PER_CELL = 135  # of HTML for a residue cell, measured: 115-140 with both rows shown
+BYTES_PER_GAP = 60  # for a gap cell, whose tooltip is short
+PRINT_CLIPPED = ("Printed from a layout that is wider than the paper, so the right-hand side is "
+                 "cut off. To print the whole alignment, make the page with the wrapped layout "
+                 "(the default of wingman --html and of the app's download).")
+CREDIT = (f"Made with wingman {__version__}. Orthology from the Alliance of Genome Resources; "
+          "sequences from Ensembl, NCBI RefSeq, and FlyBase.")
 WRAP_WIDTH = 30  # codons per block in the wrapped layout
 WINDOW_WIDTH = 150  # codons, the default window
 TICK = 10  # ruler tick spacing in codons
@@ -40,6 +51,8 @@ FONT_SIZE = 13  # px
 PRINT_MARGIN_MM = 10
 PRINT_WIDTH = {"portrait": 718, "landscape": 980}  # px inside the margins: the narrower
                                                    # of A4 and Letter in each orientation
+PRINT_HEIGHT = {"portrait": 980, "landscape": 718}  # px inside the margins, likewise
+PRINT_LINE = 1.3 * 1.1  # line height in em, with a tenth to spare for row spacing
 PRINT_CH = 0.62  # width of a character in em, the widest of the monospace fonts listed
 PRINT_MIN_PORTRAIT = 8  # px; a block that needs a smaller font is printed landscape
 PRINT_MIN_FONT = 6  # px; below this the block is too wide for the paper and is clipped
@@ -99,6 +112,37 @@ def choose_layout(alignment: CodonAlignment, options: RenderOptions) -> str:
         return options.layout
     cells = len(alignment.rows) * alignment.n_columns
     return "scroll" if cells <= MAX_SCROLL_CELLS else "windowed"
+
+
+def cell_count(alignment: CodonAlignment) -> int:
+    """Rows times codon columns: the size the layout rules are written in."""
+    return len(alignment.rows) * alignment.n_columns
+
+
+def html_megabytes(alignment: CodonAlignment) -> float:
+    """About how large the HTML of the whole alignment is, in megabytes."""
+    gaps = sum(cell.is_gap for row in alignment.rows for cell in row.cells)
+    return ((cell_count(alignment) - gaps) * BYTES_PER_CELL + gaps * BYTES_PER_GAP) / 1e6
+
+
+def fit_options(alignment: CodonAlignment, options: RenderOptions,
+                max_cells: int = MAX_FULL_CELLS) -> RenderOptions:
+    """``options``, changed where needed so that ``render`` draws at most ``max_cells``.
+
+    For a view that is drawn on every change (the app); ``render`` itself draws
+    what it is asked to. A scroll or wrapped layout of a larger alignment becomes
+    windowed, and a window is narrowed to ``max_cells // rows`` columns, but not
+    below ``MIN_WINDOW_WIDTH``. Options that already fit are returned unchanged.
+    """
+    layout = choose_layout(alignment, options)
+    if layout != "windowed":
+        if cell_count(alignment) <= max_cells:
+            return options
+        options = replace(options, layout="windowed")
+    widest = max(MIN_WINDOW_WIDTH, max_cells // max(len(alignment.rows), 1))
+    if options.window_width > widest:
+        options = replace(options, window_width=widest)
+    return options
 
 
 def column_ranges(alignment: CodonAlignment, options: RenderOptions) -> list[range]:
@@ -255,7 +299,9 @@ class _Renderer:
         for i in columns:
             cell = row.cells[i]
             if cell.is_gap:
-                title = f"{prefix}gap | column {i + 1}"
+                # No species, gene or transcript here: a large alignment is mostly gaps,
+                # and the row's name carries them.
+                title = f"gap | column {i + 1}"
                 codon, aa, aa_class = "---", "-", ""
             else:
                 title = (f"{prefix}{escape(_amino_acid_name(cell.aa_display))} | "
@@ -389,7 +435,11 @@ def print_css(alignment: CodonAlignment, options: RenderOptions) -> str:
 
     Blocks are kept whole across page breaks, nothing scrolls, the residue colours are
     printed, and the font is sized so that the widest block fits between the margins:
-    portrait if that leaves a readable size, landscape otherwise.
+    portrait if that leaves a readable size, landscape otherwise. A block taller
+    than a page cannot be kept whole (the browser would start it on a new page and
+    still cut it), so then only the rows are kept whole. A block too wide for the
+    paper at the smallest font (the scroll layout) is cut off at the right edge;
+    the page then prints the note ``PRINT_CLIPPED`` above it.
     """
     width = block_width(alignment, options) * PRINT_CH
     orientation = "portrait"
@@ -398,6 +448,8 @@ def print_css(alignment: CodonAlignment, options: RenderOptions) -> str:
         orientation = "landscape"
         size = PRINT_WIDTH[orientation] / width
     size = min(FONT_SIZE, max(PRINT_MIN_FONT, int(size * 10) / 10))
+    tall = block_lines(alignment, options) * size * PRINT_LINE > PRINT_HEIGHT[orientation]
+    keep = ".wm-row" if tall else ".wm-block"
     return (
         f"@page{{size:{orientation};margin:{PRINT_MARGIN_MM}mm}}"
         # "body" in each selector: these rules come before the fragment's own <style>
@@ -406,14 +458,28 @@ def print_css(alignment: CodonAlignment, options: RenderOptions) -> str:
         f"body .wm-view{{border:none;padding:0;font-size:{size:g}px;"
         "-webkit-print-color-adjust:exact;print-color-adjust:exact}"
         "body .wm-scroll{overflow:visible;padding:0}"
-        "body .wm-block{break-inside:avoid;page-break-inside:avoid}"
-        "body .wm-name{position:static}}")
+        f"body {keep}{{break-inside:avoid;page-break-inside:avoid}}"
+        "body .wm-name{position:static}body .wm-print-note{display:block}}")
+
+
+def block_lines(alignment: CodonAlignment, options: RenderOptions) -> int:
+    """About how many text lines one block is: its sequence rows, ruler, consensus and bar."""
+    per_row = 2 if options.rows_shown == "both" else 1
+    return len(alignment.rows) * per_row + 4
+
+
+def print_clipped(alignment: CodonAlignment, options: RenderOptions) -> bool:
+    """Whether the widest block is too wide for landscape paper at the smallest print font."""
+    width = block_width(alignment, options) * PRINT_CH * PRINT_MIN_FONT
+    return width > PRINT_WIDTH["landscape"]
 
 
 def render_document(alignment: CodonAlignment, options: RenderOptions | None = None,
                     title: str = "wingman alignment") -> str:
     """A standalone HTML page: the whole alignment, in the wrapped layout by default."""
     options = options or RenderOptions(layout="wrapped")
+    note = (f'<p class="wm-print-note">{escape(PRINT_CLIPPED)}</p>'
+            if print_clipped(alignment, options) else "")
     return (
         '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -421,6 +487,9 @@ def render_document(alignment: CodonAlignment, options: RenderOptions | None = N
         "<style>body{margin:16px;background:#ffffff;color:#1a1a1a;"
         "font-family:system-ui,-apple-system,'Segoe UI',sans-serif}"
         "h1{font-size:18px;margin:0 0 10px 0}"
+        ".wm-credit{font-size:12px;color:#555555;margin:14px 0 0 0}"
+        ".wm-print-note{display:none;font-size:12px;margin:0 0 8px 0}"
         f"{print_css(alignment, options)}"
         "</style></head><body>"
-        f"<h1>{escape(title)}</h1>{render(alignment, options)}</body></html>\n")
+        f"<h1>{escape(title)}</h1>{note}{render(alignment, options)}"
+        f'<p class="wm-credit">{escape(CREDIT)}</p></body></html>\n')

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Mode B: global pairwise alignment of two proteins with Biopython."""
 
 from __future__ import annotations

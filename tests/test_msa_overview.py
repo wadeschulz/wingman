@@ -11,7 +11,13 @@ import pytest
 from test_align import from_protein, run
 from wingman.align import align
 from wingman.viewer import colors
-from wingman.viewer.msa_overview import overview_document, scheme_colours, sequences
+from wingman.viewer.msa_overview import (
+    MAX_ALIGNMENT_HEIGHT,
+    overview_document,
+    page_height,
+    scheme_colours,
+    sequences,
+)
 
 STATIC = Path(__file__).resolve().parents[1] / "app" / "static" / "msa"
 URL = "/app/static/msa/msa.js"
@@ -84,3 +90,19 @@ def test_names_cannot_break_out_of_the_data_script():
     assert 'alert("x")' not in page and " " not in page
     assert page_data(page)["seqs"][0]["name"] == f"fly {nasty}"
     assert 'src="x&quot;&gt;&lt;script&gt;' in page
+
+
+def test_page_height_grows_with_the_rows_up_to_a_limit():
+    assert page_height(8) == 8 * 15 + 5 + 245 and page_height(8, logo=False) == 8 * 15 + 5 + 125
+    assert page_height(27) < page_height(28) == page_height(500) == MAX_ALIGNMENT_HEIGHT + 245
+    alignment = align(run("Cdk1").records, "msa")
+    assert page_data(overview_document(alignment, script_src=URL))["height"] == 8 * 15 + 5
+
+
+def test_page_has_a_slider_for_columns_and_one_for_rows():
+    page = overview_document(align(run("Cdk1").records, "msa"), script_src=URL)
+    for slider, attribute in (("wm-msa-scroll", "_alignmentScrollLeft"),
+                              ("wm-msa-rows", "_alignmentScrollTop")):
+        assert page.count(f'<input type="range" id="{slider}"') == 1
+        assert f'bind("{slider}", "{attribute}"' in page
+    assert "<label>Columns<input" in page and "<label>Rows<input" in page

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Settings from the environment, with optional defaults from a ``.env`` file.
 
 The library reads ``os.environ`` only. Entry points (the CLI, the Streamlit

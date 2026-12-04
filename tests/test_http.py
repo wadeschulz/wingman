@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from wingman import http
-from wingman.http import CacheMiss, Client, HttpError, Key, RateLimiter
+from wingman.http import CacheError, CacheMiss, Client, HttpError, Key, RateLimiter
 
 URL = "https://api.example/thing"
 
@@ -237,3 +237,20 @@ def test_credentials_never_reach_the_cache_or_the_log(tmp_path):
     assert r.url == f"{URL}?id=1"
     assert "SECRET" not in "".join(client.log) and "example.org" not in "".join(client.log)
     assert b"SECRET" not in (tmp_path / http.CACHE_FILENAME).read_bytes()
+
+
+def test_unusable_cache_is_a_cache_error_naming_the_file(tmp_path):
+    # The cache directory is a file: nothing can be created in it.
+    blocked = tmp_path / "file"
+    blocked.write_text("x")
+    with pytest.raises(CacheError, match="cannot open the HTTP cache .*--cache-dir"):
+        make(blocked, lambda req: httpx.Response(200, json=[1]))
+    # The cache file is not a database: offline (read) and online (open).
+    damaged = tmp_path / "damaged"
+    damaged.mkdir()
+    (damaged / http.CACHE_FILENAME).write_text("not a database")
+    with pytest.raises(CacheError, match="cannot read the HTTP cache"):
+        Client(damaged, offline=True).get(URL, Key("ex", "A"))
+    with pytest.raises(CacheError, match="cannot open the HTTP cache"):
+        make(damaged, lambda req: httpx.Response(200, json=[1]))
+    assert not issubclass(CacheError, HttpError)  # it must end a batch, not fail one query

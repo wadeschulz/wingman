@@ -1,9 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 3: map each ortholog to the gene ID its CDS is fetched by. SPEC.md stage 3."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from wingman import endpoints
@@ -57,17 +58,23 @@ def map_orthologs(
     client: Client,
     orthologs: Sequence[Ortholog],
     routes: Sequence[str] = ROUTES,
+    on_step: Callable[[], None] | None = None,
 ) -> list[GeneMapping]:
     """One ``GeneMapping`` per ortholog, in input order.
 
     Tries ``routes`` in order and records a note for every miss. A gene that no
     route maps gets ``route=None`` and ``reason="no_route"``. Ensembl lookups
-    are batched across orthologs.
+    are batched across orthologs. ``on_step`` is called once per ortholog, when
+    its Alliance record has been read (the one request made per gene).
     """
     unknown = [r for r in routes if r not in ROUTES]
     if unknown:
         raise ValueError(f"unknown route(s) {unknown}; choose from {ROUTES}")
-    states = [_read_alliance_record(client, o) for o in orthologs]
+    states = []
+    for ortholog in orthologs:
+        states.append(_read_alliance_record(client, ortholog))
+        if on_step is not None:
+            on_step()
     for route in routes:
         pending = [s for s in states if s.mapping is None]
         if route == "ncbi":

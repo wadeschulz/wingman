@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The species table (SPEC.md section 2). Keyed on the taxon CURIE, never the name."""
 
 from __future__ import annotations
