@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The wingman Streamlit app. A thin front end: all logic is in the package.
 
 Run with ``streamlit run app/streamlit_app.py``.
@@ -5,15 +6,16 @@ Run with ``streamlit run app/streamlit_app.py``.
 
 from __future__ import annotations
 
+import traceback
 from pathlib import Path
 
 import streamlit as st
 
 from wingman import summary
 from wingman.align import CodonAlignment, align, alignment_key, reorder
-from wingman.align.tree import Tree, build_tree, tree_available, tree_order
+from wingman.align.tree import Tree, build_tree, tree_available, tree_order, tree_problem
 from wingman.config import app_settings, load_env, pipeline_options
-from wingman.http import HttpError
+from wingman.http import CacheError, CacheMiss, HttpError
 from wingman.models import (
     AmbiguousSymbol,
     CdsRecord,
@@ -21,11 +23,19 @@ from wingman.models import (
     ResolveError,
 )
 from wingman.pipeline import run_pipeline
-from wingman.reference import ReferenceMissing
+from wingman.reference import ReferenceError
 from wingman.species import BY_TOKEN, ORTHOLOG_SPECIES
 from wingman.viewer import RenderOptions, colors, render, render_document
-from wingman.viewer.msa_overview import overview_document
-from wingman.viewer.render import WINDOW_WIDTH, choose_layout
+from wingman.viewer.msa_overview import overview_document, page_height
+from wingman.viewer.render import (
+    MAX_FULL_CELLS,
+    MIN_WINDOW_WIDTH,
+    WINDOW_WIDTH,
+    cell_count,
+    choose_layout,
+    fit_options,
+    html_megabytes,
+)
 from wingman.viewer.tree import TREE_CAPTION, tree_document
 from wingman.writers import (
     alignment_stem,
@@ -159,10 +169,17 @@ def execute_run() -> None:
                                     for c in e.candidates]}
         except ResolveError as e:
             error = {"kind": "unresolved", "message": str(e)}
-        except ReferenceMissing as e:
-            error = {"kind": "reference", "message": str(e)}
+        except (ReferenceError, CacheError) as e:
+            error = {"kind": "setup", "message": str(e)}
+        except CacheMiss as e:
+            error = {"kind": "offline", "message": f"{query}: {e}"}
         except (HttpError, ValueError) as e:
             error = {"kind": "failed", "message": f"{query}: {e}"}
+        except Exception as e:  # noqa: BLE001 - a bug: say so, and leave the form usable
+            error = {"kind": "bug", "message": f"{query}: {type(e).__name__}: {e}"}
+            traceback.print_exc()
+        if error is not None:
+            status.update(label=f"{typed}: stopped", state="error", expanded=False)
     state.result, state.error = result, error
     state.shown_as = None
     if result is not None and query != typed:
@@ -206,7 +223,7 @@ def sidebar() -> None:
         st.checkbox("All protein-coding transcripts", key="all_transcripts", disabled=busy,
                     help="Every protein-coding transcript of each gene instead of the "
                          "canonical one.")
-        with st.expander("Advanced"):
+        with st.expander("Advanced", key="advanced"):
             st.checkbox("Ignore the cache (one run)", key="refresh",
                         disabled=busy or settings.offline,
                         help="Fetch every response again and replace the cached copies. "
@@ -224,6 +241,8 @@ def sidebar() -> None:
                   width="stretch")
         if settings.offline:
             st.caption("Offline: only cached responses are used.")
+        with st.expander("About"):
+            st.markdown(summary.ABOUT)
 
 
 # ---------------------------------------------------------------------------- errors
@@ -242,6 +261,16 @@ def show_error(error: dict) -> None:
     elif kind == "unresolved":
         st.error(f"{error['message']}. Check the spelling and the capitalisation, or use "
                  "the FBgn.")
+    elif kind == "offline":
+        st.error("The app is offline (WINGMAN_OFFLINE) and this query needs a response that "
+                 "is not in the cache. Run it once online, or choose a gene that has been "
+                 f"run before. Detail: {error['message']}")
+    elif kind == "failed":
+        st.error(f"The run did not finish: {error['message']}. If a data source was "
+                 "unreachable, press Run again; responses already fetched are cached.")
+    elif kind == "bug":
+        st.error(f"The run stopped on an unexpected error: {error['message']}. This is a "
+                 "bug in wingman; the terminal running the app has the details.")
     else:
         st.error(error["message"])
 
@@ -344,6 +373,12 @@ def alignment_tab() -> None:
         right.selectbox("Sequence B", [seq_id for seq_id in ids if seq_id != state.pair_a],
                         key="pair_b", format_func=lambda seq_id: label(by_id[seq_id]))
     alignment = current_alignment(records)
+    if len(alignment.rows) < 2:
+        st.info("Fewer than two of the selected sequences can be aligned. Select more "
+                "rows on the Orthologs tab.")
+        for seq_id, reason in alignment.excluded:
+            st.caption(f"Not aligned: {seq_id} ({reason.replace('_', ' ')})")
+        return
 
     st.caption(f"{len(alignment.rows)} sequences, {alignment.n_columns} codon columns. "
                f"{alignment.aligner}.")
@@ -394,13 +429,18 @@ def codon_view(alignment: CodonAlignment) -> None:
         bottom[2].toggle("Highlight conserved columns", key="highlight")
         bottom[3].slider("Identity at least (%)", 50, 100, key="threshold", step=5,
                          disabled=not state.highlight)
-        options = render_options()
+        asked = render_options()
+        options = fit_options(alignment, asked, MAX_FULL_CELLS)
         if choose_layout(alignment, options) == "windowed":
             window = st.columns(4)
             window[0].number_input("First codon column", 1, max(alignment.n_columns, 1),
                                    key="window_start")
-            window[1].number_input("Columns shown", 10, 1000, key="window_width", step=10)
-            options = render_options()
+            window[1].number_input("Columns shown", MIN_WINDOW_WIDTH, 1000,
+                                   key="window_width", step=10)
+            asked = render_options()
+            options = fit_options(alignment, asked, MAX_FULL_CELLS)
+    for note in summary.fit_notes(alignment, asked, options, MAX_FULL_CELLS):
+        st.info(note)
     st.html(render(alignment, options))
     st.caption("Greyed columns are unreliable. Hover over a codon for its details. Large "
                "insertions or deletions between species can be isoform differences.")
@@ -415,10 +455,10 @@ def overview_view(alignment: CodonAlignment) -> None:
     page = overview_document(alignment, script_src=MSA_SCRIPT_URL,
                              scheme=st.session_state.scheme,
                              logo=st.session_state.overview_logo)
-    st.iframe(page, height=15 * len(alignment.rows) + (250 if st.session_state.overview_logo
-                                                       else 130))
+    st.iframe(page, height=page_height(len(alignment.rows), st.session_state.overview_logo))
     st.caption("The same rows, order, and names as the codon view, one amino acid per "
-               "column. Drag the alignment or use the slider to scroll.")
+               "column. Drag the alignment or use the sliders to scroll: Columns moves "
+               "sideways, and Rows appears when there are more sequences than fit.")
 
 
 def sequence_view(alignment: CodonAlignment) -> None:
@@ -451,8 +491,9 @@ def sequence_view(alignment: CodonAlignment) -> None:
 
 def tree_view(alignment: CodonAlignment) -> None:
     """A quick distance tree of the aligned proteins; it can also order the rows."""
-    if not tree_available(alignment):
-        st.info("The tree needs a multiple alignment of at least three sequences.")
+    problem = tree_problem(alignment)
+    if problem is not None:
+        st.info(problem)
         return
     # An iframe, not st.html: st.html's sanitiser removes <svg>.
     st.iframe(tree_document(cached_tree(alignment)))
@@ -508,6 +549,10 @@ def downloads_tab(result: PipelineResult) -> None:
     st.download_button("Aligned codons (FASTA)", lambda: codon_aligned_text(alignment),
                        key="dl_codon", file_name=f"{stem}_codon_aligned.fasta",
                        mime="text/plain", on_click="ignore")
+    if cell_count(alignment) > MAX_FULL_CELLS:
+        st.caption(f"The HTML page holds the whole alignment ({cell_count(alignment):,} codon "
+                   f"cells), about {html_megabytes(alignment):.0f} MB; a browser may be slow "
+                   "to open it. The FASTA files are small.")
     st.download_button("Alignment (standalone HTML)",
                        lambda: render_document(alignment, options, title), key="dl_html",
                        file_name=f"{stem}_alignment.html", mime="text/html",

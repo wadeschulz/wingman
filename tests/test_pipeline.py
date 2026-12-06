@@ -51,6 +51,11 @@ def test_cdk1_one_clean_row_per_species():
     assert [s for s, done, total in stages if done == total] == [
         "resolve", "orthologs", "idmap", "transcripts", "cds"]
     assert stages[-1] == ("cds", 8, 8)
+    # Each of the three per-gene stages counts up one item at a time and ends once.
+    for stage in ("idmap", "transcripts", "cds"):
+        counts = [done for s, done, total in stages if s == stage]
+        assert counts == sorted(set(counts)) and counts[0] == 0 and counts[-1] == 8
+        assert len(counts) >= 8 and {total for s, _, total in stages if s == stage} == {8}
     assert any(line.startswith("cache hit") for line in result.log)
 
 
@@ -179,6 +184,34 @@ def test_two_genes_on_one_transcript_keep_seq_id_unique():
     assert kept is record
     assert (dropped.reason, dropped.mapping.symbol) == ("same_transcript_as:HGNC:1722", "ALIAS")
     assert unique_seq_ids([record, record]) == [record, record]  # same gene: left alone
+
+
+def test_shared_transcript_goes_to_the_gene_with_the_better_claim():
+    """As for fly RpS30, where rat LOC102548890 sorts before the real gene Fau."""
+    result = run_pipeline("Cdk1", options(species=(BY_TOKEN["human"],), reference=False))
+    (record,) = result.records
+    evidence = record.ortholog
+    assert evidence is not None and evidence.method_count > 2
+
+    def gene(curie, symbol, **changes):
+        return replace(record, mapping=replace(record.mapping, gene_curie=curie, symbol=symbol),
+                       ortholog=replace(evidence, gene_curie=curie, symbol=symbol, **changes))
+
+    def kept(*records):
+        out = unique_seq_ids(list(records))
+        assert [o.mapping.gene_curie for o in out] == [r.mapping.gene_curie for r in records]
+        (winner,) = [o for o in out if o in records]
+        losers = [o for o in out if o is not winner]
+        assert all(o.reason == f"same_transcript_as:{winner.mapping.gene_curie}" for o in losers)
+        return winner.mapping.symbol
+
+    loc, fau = gene("RGD:1", "LOC102548890"), gene("RGD:2", "Fau")
+    assert kept(loc, fau) == kept(fau, loc) == "Fau"  # a real symbol beats a placeholder
+    weak = gene("RGD:3", "Weak", methods_matched=evidence.methods_matched[:1])
+    assert kept(weak, loc) == "LOC102548890"  # evidence comes before the symbol
+    assert kept(gene("RGD:4", "NotBest", best=False), fau) == "Fau"
+    assert kept(gene("RGD:5", "First"), gene("RGD:6", "Second")) == "First"  # a tie: the earlier
+    assert kept(gene("RGD:7", "Locus1"), gene("RGD:8", "LOCAL")) == "Locus1"  # not placeholders
 
 
 def test_two_real_genes_on_one_transcript():

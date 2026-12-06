@@ -1,9 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 5: fetch each chosen transcript's CDS and build records. SPEC.md stage 5."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 
 from wingman import endpoints, qc
@@ -43,6 +44,7 @@ def fetch_cds(
     *,
     role: str = "ortholog",
     flybase_release: str | None = None,
+    on_step: Callable[[], None] | None = None,
 ) -> list[CdsRecord | CdsFailure]:
     """One record or failure per chosen transcript, in selection order.
 
@@ -56,6 +58,7 @@ def fetch_cds(
     flags, from the FASTA header; a mitochondrial one is picked out of its
     genome's CDS FASTA by record ID. A request that fails outright gives a
     ``CdsFailure`` with reason ``request_failed``; only ``CacheMiss`` is raised.
+    ``on_step`` is called once per chosen transcript, when its outcome is known.
     """
     ensembl_ids = [c.transcript_id for s in selections for c in s.choices
                    if c.source == "ensembl"]
@@ -91,12 +94,14 @@ def fetch_cds(
                 fetched = REQUEST_FAILED
             if isinstance(fetched, str):
                 out.append(CdsFailure(selection.mapping, choice, fetched))
-                continue
-            record = _record(selection.mapping, choice, fetched, role)
-            duplicate_of = first_with.setdefault(record.cds, record.seq_id)
-            if duplicate_of != record.seq_id:
-                record = replace(record, duplicate_of=duplicate_of)
-            out.append(record)
+            else:
+                record = _record(selection.mapping, choice, fetched, role)
+                duplicate_of = first_with.setdefault(record.cds, record.seq_id)
+                if duplicate_of != record.seq_id:
+                    record = replace(record, duplicate_of=duplicate_of)
+                out.append(record)
+            if on_step is not None:
+                on_step()
     return out
 
 

@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import replace
+from html import escape
 from html.parser import HTMLParser
 
 import pytest
@@ -12,7 +13,19 @@ from wingman import cli
 from wingman.align import align
 from wingman.viewer import RenderOptions, colors, render, render_document
 from wingman.viewer.flags import html_options
-from wingman.viewer.render import MAX_SCROLL_CELLS, block_width, choose_layout, column_ranges
+from wingman.viewer.render import (
+    MAX_FULL_CELLS,
+    MAX_SCROLL_CELLS,
+    MIN_WINDOW_WIDTH,
+    PRINT_CLIPPED,
+    block_lines,
+    block_width,
+    cell_count,
+    choose_layout,
+    column_ranges,
+    fit_options,
+    html_megabytes,
+)
 from wingman.writers import write_alignment_html
 
 LAYOUTS = ("scroll", "wrapped", "windowed")
@@ -169,7 +182,7 @@ def test_codon_tooltips(cdk1):
     assert cells[column]["title"] == (
         f"human CDK1 | HGNC:1722 | ENST00000395284 | Met (M) | ATG | column {column + 1} "
         "| codon 1")
-    assert cells[0]["title"] == "human CDK1 | HGNC:1722 | ENST00000395284 | gap | column 1"
+    assert cells[0]["title"] == "gap | column 1"  # the row's name says whose gap it is
     for cell, model in zip(cells, human.cells, strict=True):
         if not model.is_gap:
             assert f"| {model.codon} |" in cell["title"]
@@ -228,7 +241,7 @@ def test_rows_shown(cdk1, rows_shown, nt, aa):
                    for cell in cells)
         # The tooltip still carries the codon, whatever is displayed.
         assert [c.codon for c in row.cells if not c.is_gap] == [
-            cell["title"].split(" | ")[4] for cell in cells if "| gap |" not in cell["title"]]
+            cell["title"].split(" | ")[4] for cell in cells if not cell["title"].startswith("gap |")]
     assert ("cons" in {row["kind"] for row in parsed.rows}) == aa
     assert ("width:1ch" in text) == (rows_shown == "aa")
 
@@ -526,5 +539,50 @@ def test_print_rules_fit_the_block_to_the_paper(cdk1):
     size = float(re.search(r"font-size:([\d.]+)px", wide).group(1))
     assert block_width(cdk1, RenderOptions(layout="wrapped", wrap_width=60)) * 0.62 * size <= 980
     assert "font-size:6px" in print_rules(RenderOptions(layout="scroll"))  # the floor
+
+    # A layout too wide for the paper at that floor prints a note; on screen it is hidden.
+    scroll = render_document(cdk1, RenderOptions(layout="scroll"))
+    assert f'<p class="wm-print-note">{escape(PRINT_CLIPPED)}</p>' in scroll
+    assert ".wm-print-note{display:none" in scroll
+    assert "body .wm-print-note{display:block}" in scroll
+    assert '<p class="wm-print-note">' not in render_document(cdk1)
+
+    # A block taller than a page cannot be kept whole: then the rows are, and it may break.
+    tall = align([from_protein(f"s{i}", "MKT" + "ACDEFGHIKL"[i % 10] * 3 + "W")
+                  for i in range(70)], "msa")
+    assert block_lines(tall, RenderOptions(layout="wrapped")) == 70 * 2 + 4
+    rules = render_document(tall)
+    assert "body .wm-row{break-inside:avoid" in rules
+    assert "body .wm-block{break-inside:avoid" not in rules
+    # One line per sequence halves the height: 30 rows fit a page that way, not with both.
+    thirty = align([from_protein(f"s{i}", "MKT" + "ACDEFGHIKL"[i % 10] * 3 + "W")
+                    for i in range(30)], "msa")
+    assert "body .wm-row{break-inside:avoid" in render_document(thirty)
+    assert "body .wm-block{break-inside:avoid" in render_document(
+        thirty, RenderOptions(layout="wrapped", rows_shown="aa"))
     assert "@page" in render_document(align([], "msa"))
     assert "@page" not in render(cdk1) and "@media" not in render(cdk1)
+
+
+def test_fit_options_keeps_an_interactive_view_within_a_cell_limit(cdk1):
+    cells = cell_count(cdk1)
+    assert cells == 8 * 336 < MAX_SCROLL_CELLS < MAX_FULL_CELLS
+    for layout in (None, "scroll", "wrapped", "windowed"):
+        options = RenderOptions(layout=layout)
+        assert fit_options(cdk1, options) is options  # nothing to change at this size
+
+    # Too large for a layout that draws everything: a window, narrowed to fit.
+    for layout in ("scroll", "wrapped"):
+        fitted = fit_options(cdk1, RenderOptions(layout=layout, scheme="colorblind"), 1000)
+        assert (fitted.layout, fitted.window_width, fitted.scheme) == ("windowed", 125,
+                                                                      "colorblind")
+        (columns,) = column_ranges(cdk1, fitted)
+        assert len(cdk1.rows) * len(columns) <= 1000
+    # A window is only narrowed, never widened, and never below the minimum.
+    narrow = RenderOptions(layout="windowed", window_width=40, window_start=200)
+    assert fit_options(cdk1, narrow, 1000) is narrow
+    assert fit_options(cdk1, RenderOptions(layout="windowed"), 1000).window_width == 125
+    assert fit_options(cdk1, RenderOptions(), 8).window_width == MIN_WINDOW_WIDTH
+    # The size estimate is within the measured range for the real page.
+    actual = len(render(cdk1, RenderOptions(layout="scroll", header=False, notes=False)))
+    assert 0.6 < html_megabytes(cdk1) * 1e6 / actual < 1.4

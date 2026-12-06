@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Typed models passed between pipeline stages (SPEC.md section 3).
 
 This module is the contract between the stage modules. Stages never abort the

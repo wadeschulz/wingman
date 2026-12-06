@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Column and pairwise statistics for a codon alignment (SPEC.md section 4, Statistics)."""
 
 from __future__ import annotations

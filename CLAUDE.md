@@ -8,7 +8,14 @@ wingman: a Python tool that takes a *D. melanogaster* gene symbol, fetches ortho
 
 ## Status
 
-Phases 0–4 are complete (Phase 0 findings in `PHASE0.md`). The fetch pipeline works end to end offline: `resolve`, `orthologs`, `idmap`, `transcripts`, `cds`, `qc`, `writers`, `pipeline.run_pipeline`, and the `wingman` CLI with batch mode; `models.py` is the contract between stages. Also in place: `wingman.http` (limiter, retries, SQLite cache, offline mode), `wingman.endpoints` (one function per remote endpoint; owns URLs and cache keys), `wingman.species`, `wingman.reference`, `wingman.config`, the recorded offline cache in `tests/fixtures/http/`, and `requirements.lock`. Alignment (Phase 2) is in `wingman.align`: `align(records, mode, params, pair=)` returns a `CodonAlignment` for `msa` (pyfamsa) or `pairwise` (Biopython), with column and pairwise statistics; `writers.write_alignment` and the CLI `--align` / `--pair` flags write the aligned FASTA files. The codon viewer (Phase 3) is in `wingman.viewer`: `render(alignment, RenderOptions)` returns an HTML fragment with inline CSS and no JavaScript, `render_document` a standalone page; `writers.write_alignment_html` and the CLI `--html` flag write it. The Streamlit app (Phase 4) is `app/streamlit_app.py`, with its Streamlit-free helpers in `wingman.summary` and its settings in `wingman.config.app_settings()` (`WINGMAN_OFFLINE`, `WINGMAN_REFERENCE_DIR`, `WINGMAN_FLYBASE_RELEASE`). The gaps each phase left were then worked through on `todo-gaps` (NCBI transcript choice and mitochondrial genes, the reference-directory default, a low-coverage warning, aligner and `--html-*` flags, smaller viewer HTML, print rules, the app's Advanced options); what remains is in `TODO.md`. The optional views (Phases 5–7) are done on `phases-5-7-optional-views`: the Alignment tab has a View control (`codon`, `overview`, `sequence`, `tree`); the MSAViewer overview is `wingman.viewer.msa_overview` with the bundle vendored in `app/static/msa/`, the single-sequence view uses the optional `st-seqviz` (`summary.sequence_view`), and the distance tree is `wingman.align.tree` (`build_tree`, `tree_order`) plus `wingman.viewer.tree` (`render_tree`, `tree_document`), with `align.reorder()` for "order rows by tree". The next step is Phase 8 (polish) in `SPEC.md` section 8. `TODO.md` holds open items outside the phase plan. All decisions in section 9 are settled.
+Every phase in `SPEC.md` section 8 is complete; `TODO.md` holds the few open items. What exists:
+
+- **Fetching** (stages 1–5): `resolve`, `orthologs`, `idmap`, `transcripts`, `cds`, `qc`, and `pipeline.run_pipeline`; `models.py` is the contract between stages. `wingman.http` (limiter, retries, SQLite cache, offline mode, `CacheError`), `wingman.endpoints` (one function per remote endpoint; owns URLs and cache keys), `wingman.species`, `wingman.reference` (tables, `ReferenceError`, `reading`), `wingman.config`.
+- **Alignment**: `wingman.align.align(records, mode, params, pair=)` returns a `CodonAlignment` for `msa` (pyfamsa) or `pairwise` (Biopython), with column and pairwise statistics; `align.reorder()`; `wingman.align.tree` (`build_tree`, `tree_order`, `tree_problem`, `newick`, `MAX_ROWS`).
+- **Viewer**: `wingman.viewer.render(alignment, RenderOptions)` returns an HTML fragment with inline CSS and no JavaScript, `render_document` a standalone page; `fit_options` and `MAX_FULL_CELLS` limit what an interactive view draws; `viewer.tree` (`render_tree`, `tree_document`); `viewer.msa_overview` (the MSAViewer page; bundle vendored in `app/static/msa/`); `viewer.flags` (the `--html-*` flags).
+- **Output and CLI**: `writers` (FASTA, manifest, log, aligned FASTA, HTML, tree) and the `wingman` command (`cli.py`) with batch mode, `--align`, `--pair`, `--html`, `--tree`.
+- **App**: `app/streamlit_app.py`, with its Streamlit-free helpers in `wingman.summary` and its settings in `wingman.config.app_settings()` (`WINGMAN_OFFLINE`, `WINGMAN_REFERENCE_DIR`, `WINGMAN_FLYBASE_RELEASE`). The Alignment tab has a View control (`codon`, `overview`, `sequence`, `tree`); the single-sequence view uses the optional `st-seqviz`.
+- **Tests and pins**: the recorded offline cache in `tests/fixtures/http/`, `requirements.lock`, `THIRD_PARTY_NOTICES.md` (checked by `tests/test_notices.py`).
 
 The project is named **wingman**. The package lives at `src/wingman/`. The logo SVGs are tracked in `assets/`; `python scripts/generate_logo.py` regenerates them (deterministic output).
 
@@ -32,6 +39,7 @@ Working now (`wingman` is on the PATH once the env is active):
 wingman Cdk1 --out out/                              # live; add --offline to use only the cache
 wingman --batch queries.txt --out out/
 wingman Cdk1 --align msa --html --out out/           # also writes the protein and codon alignments, and the HTML page
+wingman Cdk1 --align msa --tree --out out/           # also writes the distance tree as SVG and Newick
 wingman Cdk1 --align pairwise --pair Dmel_FBtr0080051 Hsap_ENST00000395284 --out out/
 wingman tin --align pairwise --gap-open 12 --gap-extend 1 --out out/
 wingman Cdk1 --align msa --html --html-scheme colorblind --html-highlight 80 --out out/
@@ -40,12 +48,6 @@ WINGMAN_CACHE_DIR=tests/fixtures/http wingman Cdk1 --offline --flybase-release f
 python scripts/record_fixtures.py                    # live; re-record after changing any request
 streamlit run app/streamlit_app.py                   # the app; WINGMAN_OFFLINE=1 to use only the cache
 pytest -m emboss                                     # needle comparison; needs EMBOSS on PATH (not a dependency)
-```
-
-Planned, valid once the phases that create them are done:
-
-```
-pytest -m live               # live API contract tests, on demand only
 ```
 
 ## Layout
@@ -59,8 +61,7 @@ pytest -m live               # live API contract tests, on demand only
 
 ## Rules
 
-- **Branching.** One branch per phase. Commit there; merge into `main` only when the phase's acceptance check passes. Do not commit directly to `main`.
-- **Phase order.** Phases are sequential; do not start one until the previous acceptance check passes. Only Phase 8 remains.
+- **Branching.** One branch per piece of work. Commit there; merge into `main` only when its tests pass. Do not commit directly to `main`.
 - **Library first.** All logic lives in the `wingman` package. `cli.py` and `app/streamlit_app.py` stay thin.
 - **Two entry points.** `run_pipeline()` covers fetching (stages 1–5). `align()` is separate and re-runs on selection, mode, or pair changes. Never make alignment a pipeline step.
 - **No network in tests.** Default tests run with the offline cache and must fail on a cache miss.
@@ -104,5 +105,10 @@ pytest -m live               # live API contract tests, on demand only
 - `app/static/msa/msa.js` is vendored; `tests/test_msa_overview.py` checks its sha256 against `app/static/msa/README.md`. Update both together.
 - Tree: never use Biopython's `root_at_midpoint` (wrong root on `Cdk1`, crashes on all-zero distances); `wingman.align.tree` roots and ladderizes itself. BLOSUM62 distances can leave 0..1 and are clamped. Tree only in MSA mode with three or more rows.
 - SeqViz translates with the standard code only; `summary.sequence_view` drops its translation track for mitochondrial codes and selenoproteins. Always pass `disable_external_fonts=True`.
+- Errors: `CacheError` is not an `HttpError` and `ReferenceError` covers unreadable tables as well as missing ones; both end a batch. The CLI and the app catch `Exception` once each, around `run_pipeline` only, to report a bug without a traceback; do not widen those.
+- `import wingman.viewer.render as m` gives the `render` function, not the module (the package exports the name); use `importlib.import_module("wingman.viewer.render")` to patch a constant in tests.
+- The app must pass `MAX_FULL_CELLS` to `fit_options` explicitly (a default argument is bound at import and cannot be patched). `render()` never limits size itself; the standalone page is always whole.
+- Tree distances are numpy (`tree.distances`), tested equal to Biopython's `DistanceCalculator`; do not go back to the Biopython loop (minutes for a few hundred rows).
+- A new dependency needs a row in `THIRD_PARTY_NOTICES.md` (`tests/test_notices.py` checks), and a new source file the SPDX line.
 - Streamlit: `st.html` for the codon view, `st.iframe` for anything with JavaScript. `st.components.v1.html` is deprecated.
 - The project is GPL-3.0-or-later (as is `pyfamsa`). Any vendored or added dependency must be GPL-compatible.

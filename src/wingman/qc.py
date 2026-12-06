@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 5, pure part: derive codons, translation, and QC flags from a raw CDS."""
 
 from __future__ import annotations

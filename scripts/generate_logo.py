@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Generate the wingman logo SVGs into assets/. Output is deterministic.
 
     python scripts/generate_logo.py [OUT_DIR]

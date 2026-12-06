@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A quick distance tree of an MSA (SPEC.md section 5, "Tree (stretch)").
 
 Neighbour joining on BLOSUM62 distances, rooted at the midpoint and ladderized.
@@ -5,8 +6,8 @@ It is a picture of how similar the aligned proteins are, not a phylogeny: there
 is no substitution model and no support value, and the distance of a pair is
 taken over the columns in which neither row has a gap.
 
-Biopython computes the distances and joins the neighbours. Rooting and
-ordering are done here, because ``Tree.root_at_midpoint`` of Biopython 1.88
+Biopython joins the neighbours. The distances are Biopython's definition,
+computed here with numpy for speed. Rooting and ordering are done here too, because ``Tree.root_at_midpoint`` of Biopython 1.88
 raises ``UnboundLocalError`` when every distance is zero and does not put the
 root at the midpoint of the tree it is given (tried on the Cdk1 alignment).
 """
@@ -17,21 +18,19 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import pairwise
 
-from Bio.Align import MultipleSeqAlignment
-from Bio.Phylo.TreeConstruction import (
-    DistanceCalculator,
-    DistanceMatrix,
-    DistanceTreeConstructor,
-)
-from Bio.Seq import Seq
-from Bio.SeqRecord import SeqRecord
+import numpy as np
+from Bio.Align import substitution_matrices
+from Bio.Phylo.TreeConstruction import DistanceMatrix, DistanceTreeConstructor
 
 from wingman.align.translate import CodonAlignment
 
 MIN_ROWS = 3
+MAX_ROWS = 300  # neighbour joining is cubic: 5 s for 300 rows, minutes for 1000
 MATRIX = "blosum62"
+SKIPPED = ("-", "*")  # letters that take a column out of a pair's distance
 METHOD = "neighbour joining on BLOSUM62 distances, midpoint rooted"
 _EPSILON = 1e-12
+_NUMBER = {3: "three"}
 
 
 @dataclass(frozen=True)
@@ -82,9 +81,23 @@ class Tree:
         return self.root.height
 
 
+def tree_problem(alignment: CodonAlignment) -> str | None:
+    """Why no tree is offered for ``alignment``, as a sentence; None if one is.
+
+    A tree needs MSA mode and ``MIN_ROWS`` to ``MAX_ROWS`` rows. ``build_tree``
+    itself has no upper limit; it only gets slow.
+    """
+    if alignment.mode != "msa" or len(alignment.rows) < MIN_ROWS:
+        return f"The tree needs a multiple alignment of at least {_NUMBER[MIN_ROWS]} sequences."
+    if len(alignment.rows) > MAX_ROWS:
+        return (f"The tree is limited to {MAX_ROWS} sequences; this alignment has "
+                f"{len(alignment.rows)}. Select fewer rows on the Orthologs tab.")
+    return None
+
+
 def tree_available(alignment: CodonAlignment) -> bool:
-    """Whether ``build_tree`` accepts ``alignment``: MSA mode with at least three rows."""
-    return alignment.mode == "msa" and len(alignment.rows) >= MIN_ROWS
+    """Whether a tree is offered: MSA mode with ``MIN_ROWS`` to ``MAX_ROWS`` rows."""
+    return tree_problem(alignment) is None
 
 
 def build_tree(alignment: CodonAlignment) -> Tree:
@@ -119,6 +132,20 @@ def build_tree(alignment: CodonAlignment) -> Tree:
     return Tree(node(root, None, 0.0))
 
 
+def newick(tree: Tree) -> str:
+    """``tree`` in Newick format, one line ending in ``;``, leaves named by ``seq_id``.
+
+    Branch lengths are the tree's own (BLOSUM62 distance); the root has none.
+    A ``seq_id`` holds only ``[A-Za-z0-9_.-]``, so no name needs quoting.
+    """
+    def write(node: TreeNode, is_root: bool = False) -> str:
+        name = node.seq_id or ""
+        inner = f"({','.join(write(child) for child in node.children)})" if node.children else ""
+        return f"{inner}{name}" + ("" if is_root else f":{node.branch_length:.6g}")
+
+    return write(tree.root, is_root=True) + ";"
+
+
 def tree_order(alignment: CodonAlignment, tree: Tree) -> list[str]:
     """The alignment's ``seq_id`` values in tree order, with the reference row first.
 
@@ -132,23 +159,56 @@ def tree_order(alignment: CodonAlignment, tree: Tree) -> list[str]:
     return first + [seq_id for seq_id in tree.leaf_order if seq_id not in first]
 
 
+def _score_table() -> tuple[dict[str, int], np.ndarray]:
+    """BLOSUM62 as an array, with a last row and column of zeros for skipped letters."""
+    matrix = substitution_matrices.load(MATRIX.upper())
+    size = len(matrix.alphabet)
+    table = np.zeros((size + 1, size + 1))
+    table[:size, :size] = np.asarray(matrix)
+    index = {letter: position for position, letter in enumerate(matrix.alphabet)}
+    index.update(dict.fromkeys(SKIPPED, size))
+    return index, table
+
+
 def distances(sequences: list[str]) -> list[list[float]]:
     """The symmetric matrix of BLOSUM62 distances between aligned protein rows.
 
     A distance is ``1 - score / best score`` over the columns in which neither
-    row has a gap (Biopython's ``DistanceCalculator``). Two rows that share no
+    row has a gap or a stop, where the best score is the larger of the two rows'
+    scores against themselves: the definition of Biopython's
+    ``DistanceCalculator("blosum62")``, computed here with numpy because the
+    Biopython loop takes minutes for a few hundred rows. Two rows that share no
     such column are at distance 1, the largest value. The values are clamped to
     0..1: ``X`` scores -1 against itself in BLOSUM62, so a pair of rows made
     mostly of placeholders can otherwise fall outside that range.
+
+    Raises ``ValueError`` for rows of unequal length or a letter BLOSUM62 lacks.
     """
-    # Rows are named by position: Biopython keys the matrix by ID, so equal IDs would
-    # collapse, and the real ones are long and hold characters some of its paths rewrite.
-    names = [f"r{index}" for index in range(len(sequences))]
-    msa = MultipleSeqAlignment([SeqRecord(Seq(sequence), id=name)
-                                for name, sequence in zip(names, sequences, strict=True)])
-    matrix = DistanceCalculator(MATRIX).get_distance(msa)
-    return [[0.0 if a == b else min(1.0, max(0.0, float(matrix[a, b]))) for b in names]
-            for a in names]
+    n = len(sequences)
+    if n == 0:
+        return []
+    if len({len(sequence) for sequence in sequences}) > 1:
+        raise ValueError("the rows of an alignment must have one length")
+    index, table = _score_table()
+    try:
+        codes = np.array([[index[letter] for letter in sequence] for sequence in sequences],
+                         dtype=np.intp).reshape(n, len(sequences[0]))
+    except KeyError as e:
+        raise ValueError(f"letter {e.args[0]!r} is not in {MATRIX.upper()}") from None
+    present = (codes != len(table) - 1).astype(float)  # 1 where the row has a residue
+    own = table.diagonal()[codes]  # each residue scored against itself; 0 where skipped
+    # best[i, j]: row i against itself over the columns where row j has a residue too.
+    best = own @ present.T
+    best = np.maximum(best, best.T)
+    score = np.zeros((n, n))
+    for i in range(n - 1):
+        score[i, i + 1:] = table[codes[i], codes[i + 1:]].sum(axis=1)
+    score += score.T
+    with np.errstate(divide="ignore", invalid="ignore"):
+        distance = np.where(best == 0, 1.0, 1.0 - score / best)
+    distance = np.clip(distance, 0.0, 1.0)
+    np.fill_diagonal(distance, 0.0)
+    return distance.tolist()
 
 
 def _edge(a: int, b: int) -> tuple[int, int]:

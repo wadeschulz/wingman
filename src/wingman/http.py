@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """HTTP layer: per-host rate limiting, retries, an on-disk SQLite cache, offline mode.
 
 See SPEC.md section 3, "Cross-cutting requirements". The cache is keyed per
@@ -54,6 +55,14 @@ class HttpError(Exception):
 
 class CacheMiss(HttpError):
     """Offline mode and the item is not in the cache."""
+
+
+class CacheError(Exception):
+    """The cache file cannot be opened, read or written (permissions, not a database).
+
+    Not an ``HttpError``: it is a problem with the setup, not with one request, so
+    it ends a batch instead of failing one query.
+    """
 
 
 @dataclass(frozen=True)
@@ -173,13 +182,22 @@ class Cache:
         self.readonly = readonly
         self._local = threading.local()
         if not readonly:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with self._conn() as conn:
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS entries ("
-                    "key TEXT PRIMARY KEY, ok INTEGER NOT NULL, reason TEXT, kind TEXT NOT NULL, "
-                    "body BLOB, url TEXT NOT NULL, fetched_at REAL NOT NULL)"
-                )
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with self._conn() as conn:
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS entries ("
+                        "key TEXT PRIMARY KEY, ok INTEGER NOT NULL, reason TEXT, "
+                        "kind TEXT NOT NULL, body BLOB, url TEXT NOT NULL, "
+                        "fetched_at REAL NOT NULL)"
+                    )
+            except (OSError, sqlite3.Error) as e:
+                raise self._error("open", e) from e
+
+    def _error(self, action: str, error: Exception) -> CacheError:
+        return CacheError(f"cannot {action} the HTTP cache {self.path}: {error}. Use another "
+                          "directory (--cache-dir or WINGMAN_CACHE_DIR), or delete the file "
+                          "if it is damaged")
 
     def _conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
@@ -194,23 +212,29 @@ class Cache:
     def get(self, key: Key) -> _Entry | None:
         if self.readonly and not self.path.is_file():
             return None
-        row = self._conn().execute(
-            "SELECT ok, reason, kind, body, url, fetched_at FROM entries WHERE key = ?",
-            (str(key),),
-        ).fetchone()
-        if row is None:
-            return None
-        body = zlib.decompress(row[3]) if row[3] is not None else None
+        try:
+            row = self._conn().execute(
+                "SELECT ok, reason, kind, body, url, fetched_at FROM entries WHERE key = ?",
+                (str(key),),
+            ).fetchone()
+            if row is None:
+                return None
+            body = zlib.decompress(row[3]) if row[3] is not None else None
+        except (OSError, sqlite3.Error, zlib.error) as e:
+            raise self._error("read", e) from e
         return _Entry(bool(row[0]), row[1], row[2], body, row[4], row[5])
 
     def put(self, key: Key, entry: _Entry) -> None:
         body = zlib.compress(entry.body, 9) if entry.body is not None else None
-        with self._conn() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO entries VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (str(key), int(entry.ok), entry.reason, entry.kind, body, entry.url,
-                 entry.fetched_at),
-            )
+        try:
+            with self._conn() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO entries VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (str(key), int(entry.ok), entry.reason, entry.kind, body, entry.url,
+                     entry.fetched_at),
+                )
+        except (OSError, sqlite3.Error) as e:
+            raise self._error("write", e) from e
 
     def close(self) -> None:
         conn = getattr(self._local, "conn", None)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Command-line flags for the standalone HTML page: ``--html-*`` -> ``RenderOptions``.
 
 The ``wingman`` command calls ``add_html_arguments`` when it builds its parser and

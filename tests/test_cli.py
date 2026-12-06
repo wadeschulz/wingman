@@ -97,6 +97,7 @@ def test_missing_reference_tables_exit_1(tmp_path, capsys):
     ["Cdk1", "--align", "local"], ["Cdk1", "--pair", "a", "b"],
     ["Cdk1", "--align", "msa", "--pair", "a", "b"], ["Cdk1", "--align", "pairwise", "--pair", "a"],
     ["Cdk1", "--html"], ["Cdk1", "--align", "none", "--html"],
+    ["Cdk1", "--tree"], ["Cdk1", "--align", "pairwise", "--tree"],
     ["Cdk1", "--align", "msa", "--html-scheme", "none"], ["Cdk1", "--html-nt-colours"],
     ["Cdk1", "--align", "msa", "--html", "--html-scheme", "rainbow"],
     ["Cdk1", "--align", "msa", "--html", "--html-highlight", "120"],
@@ -203,3 +204,119 @@ def test_read_batch_comments(tmp_path):
     path = tmp_path / "b.txt"
     path.write_text("# header\n\n  tin  \nmt:CoI # mitochondrial\nodd#name\n\t# indented comment\n")
     assert cli.read_batch(path) == ["tin", "mt:CoI", "odd#name"]
+
+
+# ------------------------------------------------------------------- error states
+
+
+def test_empty_query_and_unusable_batch_files_are_usage_errors(tmp_path, capsys):
+    empty = tmp_path / "empty.txt"
+    empty.write_text("# nothing here\n\n")
+    binary = tmp_path / "binary.txt"
+    binary.write_bytes(b"\xff\xfe Cdk1\n")
+    for args, message in ((["  "], "QUERY is empty"),
+                          (["--batch", str(empty)], "has no queries"),
+                          (["--batch", str(binary)], "as UTF-8 text")):
+        with pytest.raises(SystemExit) as error:
+            run(*args, out=tmp_path / "out")
+        assert error.value.code == 2
+        assert message in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_output_directory_that_cannot_be_used_fails_before_any_work(tmp_path, capsys,
+                                                                    monkeypatch):
+    monkeypatch.setattr(cli, "run_pipeline", lambda *a, **kw: pytest.fail("pipeline ran"))
+    blocked = tmp_path / "file"
+    blocked.write_text("x")
+    for out in (blocked, blocked / "sub"):
+        assert run("Cdk1", out=out) == 1
+        err = capsys.readouterr().err
+        assert "cannot write the output files" in err and "Traceback" not in err
+
+
+def test_damaged_cache_and_reference_table_exit_1_with_one_line(tmp_path, capsys):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "http_cache.sqlite").write_text("not a database")
+    code = cli.main(["Cdk1", "--offline", "--cache-dir", str(cache), "--reference-dir",
+                     str(DATA), "--flybase-release", FLYBASE_RELEASE, "--out", str(tmp_path)])
+    err = capsys.readouterr().err
+    assert code == 1 and err.startswith("error: cannot read the HTTP cache") and err.count("\n") == 1
+
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    for path in DATA.glob(f"*_{FLYBASE_RELEASE}.tsv.gz"):
+        content = path.read_bytes()
+        truncated = path.name.startswith("fbgn_annotation")
+        (reference / path.name).write_bytes(content[:20000] if truncated else content)
+    code = cli.main(["Cdk1", "--offline", "--cache-dir", str(FIXTURES / "http"),
+                     "--reference-dir", str(reference), "--out", str(tmp_path)])
+    err = capsys.readouterr().err
+    assert code == 1 and "cannot be read" in err and "download_reference.py --force" in err
+    assert err.count("\n") == 1
+
+
+def test_a_bug_in_one_query_does_not_stop_a_batch(tmp_path, capsys, monkeypatch):
+    real = cli.run_pipeline
+
+    def flaky(query, *args, **kw):
+        if query == "tin":
+            raise KeyError("surprise")
+        return real(query, *args, **kw)
+
+    monkeypatch.setattr(cli, "run_pipeline", flaky)
+    batch = tmp_path / "queries.txt"
+    batch.write_text("tin\nCdk1\n")
+    assert run("--batch", str(batch), out=tmp_path / "out") == 1
+    err = capsys.readouterr().err
+    assert "error: tin: unexpected KeyError: 'surprise'" in err and "--verbose" in err
+    assert "Traceback" not in err
+    lines = [line.split("\t") for line in
+             (tmp_path / "out" / "batch_summary.tsv").read_text().splitlines()[1:]]
+    assert [(line[0], line[1]) for line in lines] == [("tin", "failed"), ("Cdk1", "ok")]
+    assert "unexpected KeyError" in lines[0][5]
+    assert run("--batch", str(batch), "-v", out=tmp_path / "out") == 1
+    assert "Traceback" in capsys.readouterr().err
+
+
+def test_interrupt_exits_130_without_a_traceback(tmp_path, capsys, monkeypatch):
+    real = cli.run_pipeline
+
+    def interrupted(query, *args, **kw):
+        if query == "tin":
+            raise KeyboardInterrupt
+        return real(query, *args, **kw)
+
+    monkeypatch.setattr(cli, "run_pipeline", interrupted)
+    batch = tmp_path / "queries.txt"
+    batch.write_text("Cdk1\ntin\nrpr\n")
+    assert run("--batch", str(batch), out=tmp_path) == 130
+    assert "interrupted after 1 of 3 queries" in capsys.readouterr().err
+    assert (tmp_path / "FBgn0004106_manifest.tsv").is_file()
+    assert not (tmp_path / "batch_summary.tsv").exists()
+
+
+def test_large_html_page_is_announced(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "MAX_FULL_CELLS", 1000)
+    assert run("Cdk1", "--align", "msa", "--html", out=tmp_path) == 0
+    assert "note: the HTML page holds 2,688 codon cells" in capsys.readouterr().err
+    assert (tmp_path / "FBgn0004106_alignment.html").is_file()
+
+
+def test_tree_files(tmp_path, capsys):
+    assert run("Cdk1", "--align", "msa", "--tree", out=tmp_path) == 0
+    svg = (tmp_path / "FBgn0004106_tree.svg").read_text(encoding="utf-8")
+    assert svg.startswith('<svg xmlns="http://www.w3.org/2000/svg"')
+    assert svg.count('class="wm-tree-leaf') == 8 and "<script" not in svg
+    newick = (tmp_path / "FBgn0004106_tree.nwk").read_text(encoding="utf-8")
+    codons = aligned(tmp_path / "FBgn0004106_codon_aligned.fasta")
+    assert newick.endswith(";\n") and all(f"{seq_id}:" in newick for seq_id in codons)
+    out = capsys.readouterr().out
+    assert "FBgn0004106_tree.svg" in out and "FBgn0004106_tree.nwk" in out
+
+    # Fewer than three aligned sequences: the run succeeds and says why there is no tree.
+    two = tmp_path / "two"
+    assert run("Cdk1", "--species", "human", "--align", "msa", "--tree", out=two) == 0
+    assert "no tree: it needs at least 3 aligned sequences" in capsys.readouterr().out
+    assert not list(two.glob("*_tree.*")) and (two / "FBgn0004106_codon_aligned.fasta").is_file()

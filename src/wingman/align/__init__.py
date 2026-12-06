@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Stage 6: codon-aware alignment of CDS records.
 
 ``align()`` is the second library entry point. It is a pure function of the

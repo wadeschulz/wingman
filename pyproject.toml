@@ -9,7 +9,7 @@ description = "Drosophila gene symbol to ortholog CDSs, codon-aware alignment, a
 readme = "README.md"
 requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 # Version floors are the releases the spec review ran against.
 # Lock exact versions in Phase 0 (SPEC.md section 8).
 dependencies = [
@@ -17,6 +17,7 @@ dependencies = [
     "platformdirs",
     "python-dotenv",
     "pandas",
+    "numpy",
     "biopython>=1.88",
     "pyfamsa>=0.7.0",
     "streamlit>=1.68",
@@ -35,10 +36,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "live: calls real external APIs; run on demand with -m live",
     "emboss: compares with EMBOSS needle, which must be on PATH; run on demand with -m emboss",
 ]
-addopts = "-m 'not live and not emboss'"
+addopts = "-m 'not emboss'"
 
 [tool.ruff]
 src = ["src", "tests"]

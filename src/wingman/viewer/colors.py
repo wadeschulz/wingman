@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Colour schemes for the codon viewer (SPEC.md section 5).
 
 A scheme maps a residue to a background colour; the text colour is chosen for
