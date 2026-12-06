@@ -1,6 +1,6 @@
 # wingman spec: Drosophila gene symbol → ortholog CDSs, codon alignment, and viewer
 
-Revision 12 (2026-12-04). The open items in `TODO.md` were gone through one by one and decided: gap-cell tooltips shortened, a shared transcript given to the better-supported gene, per-gene progress, print fixes, `--tree`, a Rows slider in the overview, the `live` test marker removed; the accepted limitations are recorded where they apply. All phases are complete: Phase 8 (polish) reviewed the error states, added size limits for large alignments and the licence notices, and brought the README up to date. Phases 5–7 were the optional views, and the gaps each phase left in `TODO.md` were worked through afterwards; what that found is folded in below. Phase 0 findings are in `PHASE0.md`; what Phase 1 learned from the real tables and recorded responses is folded in below and marked **[data]**. Revision 1 was reviewed against live APIs and by running the libraries; revision 2 folded in the corrections. Revision 3 moves the HTTP layer into Phase 0, defines the lock file, and adds the reference-file download script and the forced NCBI route. It also makes `Cdk1` the primary test gene and moves the logo script to `scripts/`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Anything marked **[unverified]** comes from documentation and has not been checked live; Phase 0 step 1 says which of these are checked and which are deferred.
+Revision 13 (2026-12-04). Every phase in section 8 is complete, and this document describes wingman as built; the history of how it got here is in the git log. Open items are in `TODO.md`. Facts marked **[live]** were confirmed by a live call on 2026-12-03 or 2026-12-04 (Alliance 9.2.0, Ensembl 116 / Ensembl Genomes 63, FlyBase FB2026_03). Facts marked **[ran]** were confirmed by running Streamlit 1.68.0, pyfamsa 0.7.0 (FAMSA 2.5.2), and Biopython 1.88 on Python 3.13. Facts marked **[data]** come from the real FlyBase tables and the recorded responses. Anything marked **[unverified]** comes from documentation and has not been checked live.
 
 ## 1. Overview
 
@@ -541,8 +541,8 @@ Phases 0–4 and 8 are the required path, in order; each ends with a passing acc
 5. Record fixtures for all test queries with `scripts/record_fixtures.py`. The FlyBase tables come from `scripts/download_reference.py` (done).
 6. Write `requirements.lock` (section 10).
 7. Settle any decisions in section 9 still marked as needing an answer.
-Status: complete on 2026-12-03. See `PHASE0.md`.
-*Accept:* `PHASE0.md` findings table; `http.py` tests pass offline; fixtures committed; `requirements.lock` committed and a fresh environment built from it installs cleanly. The `wingman` console entry point is enabled in Phase 1 with `cli.py`.
+Status: complete on 2026-12-03. Its findings are folded into the sections they concern (the record of the checks, `PHASE0.md`, was removed on 2026-12-04 and is in the git history).
+*Accept:* a findings table; `http.py` tests pass offline; fixtures committed; `requirements.lock` committed and a fresh environment built from it installs cleanly. The `wingman` console entry point is enabled in Phase 1 with `cli.py`.
 
 **Phase 1: fetch pipeline.**
 Stages 1–5 behind `run_pipeline`, with models, writers, CLI, and batch mode, on the HTTP layer from Phase 0. Re-record `tests/fixtures/http/` with the CLI if the pipeline's requests differ from the Phase 0 recording.
@@ -602,7 +602,7 @@ Licence notices: `THIRD_PARTY_NOTICES.md` (dependency licences from package meta
 | Missing reference files | Error only. Neither `run_pipeline` nor the CLI or app downloads them; the error names the script | Decided |
 | Settings file | Optional git-ignored `.env`, loaded with `python-dotenv` by entry points; shell variables win | Decided |
 | Rate-limit verification | Not tested; documented figures are used (section 8, Phase 0 step 1) | Decided |
-| Branching | One branch per phase (`phase-0-setup`, …), merged into `main` when the phase's acceptance check passes | Decided |
+| Branching | One branch per piece of work, merged into `main` when its tests pass. The phases were built one branch each (`phase-0-setup`, …), merged when the phase's acceptance check passed | Decided |
 | Logo wordmark and social preview | The wordmark stays as SVG text. `scripts/generate_logo.py --png` renders `assets/social-preview.png` with headless Firefox, because cairo-based converters drop the logo's SVG filters **[ran]** | Decided |
 | Symbol resolution | FlyBase bulk tables first, Alliance search as fallback; case-sensitive | Decided |
 | One-to-many orthologs | Keep all, ordered by best / best-reverse / method count | Decided |

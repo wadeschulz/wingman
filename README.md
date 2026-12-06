@@ -10,7 +10,7 @@ Species in v1: human, mouse, rat, zebrafish, *Xenopus tropicalis*, *C. elegans*,
 
 ## Status
 
-Version 0.0.1. Everything in the plan is built: the fetch pipeline, the aligner, the codon view, the command line, and the Streamlit app with its overview, single-sequence, and tree views. The design and every decision behind it are in [`SPEC.md`](SPEC.md); what was verified before implementation started is in [`PHASE0.md`](PHASE0.md), and open items are in [`TODO.md`](TODO.md).
+Version 0.0.1. Everything in the plan is built: the fetch pipeline, the aligner, the codon view, the command line, and the Streamlit app with its overview, single-sequence, and tree views. The design and every decision behind it are in [`SPEC.md`](SPEC.md), and open items are in [`TODO.md`](TODO.md).
 
 ## Quick start
 
@@ -165,8 +165,7 @@ A sequence that could not be fetched does not fail the run: its row in the manif
 | `.env.example` | Template for optional local settings |
 | `requirements.lock` | Exact versions the project was tested with |
 | `SPEC.md` | The specification |
-| `PHASE0.md` | What was verified before implementation started |
-| `TODO.md` | Open items outside the main plan |
+| `TODO.md` | Open items: checks to do by eye, and deferred questions |
 | `THIRD_PARTY_NOTICES.md` | Licences of the dependencies and the vendored script, and the data sources' terms |
 
 ## Data sources
